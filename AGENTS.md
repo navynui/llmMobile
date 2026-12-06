@@ -2,7 +2,7 @@
 
 > This document outlines coding standards, structural rules, and critical invariants for AI coding assistants working in the `llmMobile` repository.
 >
-> **Status:** All planned development phases (A–S + Phase T recovery tooling + Phase U okf-graph App Manager control) are complete. The repository is fully modular, test-covered, and supports dual independent inference servers on separate GPUs with multi-run statistical aggregation, automated model categorization, host-side benchmark-data recovery scripts, and App Manager docker control for okf-graph.
+> **Status:** All planned development phases (A–S + Phase T recovery tooling + Phase U App Manager control, now driving `localnginx` since it replaced `okf-graph` on 2026-12-06) are complete. The repository is fully modular, test-covered, and supports dual independent inference servers on separate GPUs with multi-run statistical aggregation, automated model categorization, host-side benchmark-data recovery scripts, and App Manager docker control for localnginx (ex okf-graph).
 
 ---
 
@@ -129,7 +129,7 @@ The backend is a **thin FastAPI router** (`app/main.py`) that delegates all busi
 
 **Single-file services (intentionally kept whole):**
 
-* **`docker_svc.py`**: Container lifecycle (start/stop/restart for both `llama-server` and `llama-server-mini` + App Manager containers `llm-mobile`/`comfyui`/`okf-graph`/`kokoro-tts` via `_MANAGED_APP_CONTAINERS` + `get_status()` → `okf_graph`), system stats via MQTT (Tesla P100 + GTX 1060), log retrieval, self-healing MQTT telemetry listener (reconnect + stale-data watchdog).
+* **`docker_svc.py`**: Container lifecycle (start/stop/restart for both `llama-server` and `llama-server-mini` + App Manager containers `llm-mobile`/`comfyui`/`localnginx`/`kokoro-tts` via `_MANAGED_APP_CONTAINERS` + `get_status()` → `localnginx`), system stats via MQTT (Tesla P100 + GTX 1060), log retrieval, self-healing MQTT telemetry listener (reconnect + stale-data watchdog).
 * **`llm_lifecycle.py`**: LLM idle-unload watchdog — unloads the loaded model from each llama-server instance and Strata after `LLM_IDLE_UNLOAD_SECONDS` (default 600s) of no inference activity to free VRAM per GPU and system RAM (Strata resident experts); guarded against benchmarks and active ComfyUI generation. Mirrors the ComfyUI idle-watchdog pattern.
 * **`model_svc.py`**: Model scanning, loading, INI management (`models.ini` + `modelg.ini`), weight deletion — supports both primary and mini servers.
 * **`chat_svc.py`**: Multi-round LLM prompt orchestration, streaming responses — supports primary (`/api/chat/completions`), mini (`/api/chat-mini/completions`), and strata (`/api/chat-strata/completions`) servers.
@@ -198,7 +198,7 @@ A modular Single Page Application (SPA) utilizing **Lit (Reactive Web Components
   - `_styles.js`, `_logic.js` (workflow param mapping, aspect-ratio presets, queue submit), `_templates.js`
 
 **Standalone child components (kept whole, no sub-folder):**
-* `src/components/server-status-card.js` — health display & start/stop/restart controls (LLM servers + App Manager grid: `llm-mobile` / `comfyui` / `okf-graph` / `kokoro-tts`; okf-graph below comfyui, mirroring its Start/Stop/Restart UI)
+* `src/components/server-status-card.js` — health display & start/stop/restart controls (LLM servers + App Manager grid: `llm-mobile` / `comfyui` / `localnginx` / `kokoro-tts`; localnginx below comfyui, mirroring its Start/Stop/Restart UI)
 * `src/components/server-logs.js` — live log viewer with container selector & auto-scroll
 * `src/components/benchmark-bubble-chart.js` — Chart.js bubble chart (VRAM vs score) with white `±stddev` error bars for multi-run models
 
@@ -495,6 +495,8 @@ All phases have been completed, resulting in a fully modular, test-covered codeb
 
 ### App Manager — okf-graph Control (Phase U)
 - **Phase U – okf-graph Docker Control**: Added `okf-graph` (`nginx:alpine`, container `okf-graph`) to the Server-tab **App Manager** grid below `comfyui`. Backend: `services/docker_svc.py` (`_MANAGED_APP_CONTAINERS["okf-graph"]`, `get_status()` → `okf_graph`) exposes `POST /api/apps/okf-graph/{start|stop|restart}` via the existing app-container helpers. Frontend: `src/components/server-status-card.js` (`okfGraphStatus = status.okf_graph`) renders Start/Stop/Restart below comfyui. No idle watchdog — simple docker start/stop/restart like the other App Manager tiles.
+- **2026-12-06 – okf-graph → localnginx**: the container and its compose project are gone; the replacement is `localnginx` (`nginx:alpine`, project `localnginx`, service `web`, compose dir `/home/nui/dev/localnginx`, host port `8011` → 80). Same App Manager controls, new name: `_MANAGED_APP_CONTAINERS["localnginx"]`, `get_status()` → `localnginx`, `POST /api/apps/localnginx/{start|stop|restart}`, and the card reads `status.localnginx` (the old key spellings are still accepted as a fallback, so a cached frontend page keeps working). The App Manager uses `docker start/stop/restart` on the container — it never runs compose — so the compose file's new location is only relevant to a manual deploy.
+
 
 ---
 

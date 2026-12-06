@@ -142,7 +142,7 @@ def get_status():
         "server": primary_info or {"status": "not_found", "image": None, "uptime": None},
         "servers": servers,
         "comfyui": _container_info("comfyui"),
-        "okf_graph": _container_info("okf-graph"),
+        "localnginx": _container_info("localnginx"),
         "kokoro": _container_info("kokoro-tts"),
     }
 
@@ -247,7 +247,10 @@ def restart_llm_server(name: str):
 _MANAGED_APP_CONTAINERS = {
     "llm-mobile":  "llm-mobile",
     "comfyui":     "comfyui",
-    "okf-graph":   "okf-graph",
+    # was "okf-graph" (nginx:alpine, project okf-graph); that container and its compose project are
+    # gone. The replacement is `localnginx` (nginx:alpine, project localnginx, service web,
+    # compose dir /home/nui/dev/localnginx, host port 8011 -> container 80).
+    "localnginx":  "localnginx",
     "kokoro-tts":  "kokoro-tts",
 }
 
