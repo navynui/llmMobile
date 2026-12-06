@@ -125,6 +125,9 @@ async def proxy_chat_strata(request: Request):
         data = {}
     if not str(data.get("model", "")).strip():
         data["model"] = await _get_loaded_strata_model() or await _get_strata_default_model() or "default"
+    # Qwen4-35B-A3B's thinking level: `low` unless the request names one (see utils.common).
+    from utils.common import strata_effort_default
+    data = strata_effort_default(data)
     body = json.dumps(data).encode()
 
     async def _stream():

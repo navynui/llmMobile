@@ -54,6 +54,11 @@ async def _llama_chat_completion(
         body["model"] = model
     if tools:
         body["tools"] = tools
+    # Tool rounds run on the same server the chat came from: give Strata the thinking default too,
+    # so a tool round does not quietly think harder than the turn that called it.
+    if is_strata_url(server_url):
+        from utils.common import strata_effort_default
+        body = strata_effort_default(body)
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0)) as c:
         resp = await c.post(

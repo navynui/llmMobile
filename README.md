@@ -196,6 +196,12 @@ The app manages two independent `llama-server` instances plus the Strata endpoin
 
 Both `llama-server`s share the same `/models` volume but maintain separate model preset configurations.
 
+Qwen4's **thinking level** is `low` by default for every Strata chat, set client-side in
+`utils/common.py` (`STRATA_REASONING_EFFORT`) because the Strata server has no restart-proof
+setting for it. A request can still name its own level (`"reasoning_effort":
+"off|low|high|xhigh"`) and wins. See `AGENTS.md` ("Multi-Server Architecture") for the measured
+trade-off and why `off` is not the default.
+
 The **Strata** row is container `strata` (image `strata:0.2.28-qwen4-pascal`), deployed from
 `~/dev/strata` and controlled here through the published port `8090`. The container kept its
 name; what changed on 2026-12-06 is the model — Qwen4-35B-A3B Compact instead of Inkling-2-Mini

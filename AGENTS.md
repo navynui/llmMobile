@@ -62,6 +62,21 @@ credential moved. Note that Strata now holds essentially the whole P100 — 14.1
 and ~27 of 31 GiB of RAM, because the newer engine locks its 20.3 GiB PLE table in RAM — so while
 Strata is serving, the Primary llama-server cannot load a large model either.
 
+**Qwen4's thinking level is set here, in the client.** Qwen4-35B-A3B reasons by default
+(`effort=high`), and Strata has no server-side setting that survives a restart: the entrypoint
+exposes no effort variable, the run config's `effort` is rewritten to `high` on every container
+start, and the launcher deletes the shared Chat-settings file. So `utils/common.py` carries
+`STRATA_REASONING_EFFORT = "low"` and `strata_effort_default()` injects it into a Strata chat body
+— `services/chat_svc.py:proxy_chat_strata` (the Chat tab) and the tool rounds in
+`services/tools/chat.py` (only for a Strata URL; llama-server would not know the parameter).
+
+Measured on this P100 (temperature 1.0): a coding task costs 689 tokens / 13.3 s at `high` and
+164 tokens / 11.1 s at `low`, both answers correct; `off` is fastest (1.9 s) but answered the same
+task *wrong* (plain recursion, no memo), so it is opt-in, never the default. A request that names
+`reasoning_effort` itself, or speaks to the template through `chat_template_kwargs`
+(`reasoning_effort` / `enable_thinking`), always keeps its own choice — the default only fills a
+gap. Benchmarks are deliberately not touched: their numbers must stay comparable across runs.
+
 
 ### ComfyUI On-Demand Lifecycle
 ComfyUI (the `comfyui` container, port 8188) is managed on demand via the Docker SDK (`services/comfy/lifecycle.py`):

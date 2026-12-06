@@ -100,6 +100,31 @@ def is_strata_url(url: str) -> bool:
     return "strata" in (url or "") or ":8090" in (url or "")
 
 
+#: Qwen4-35B-A3B on Strata reasons by default (effort `high`, the model's own default), and there
+#: is no server-side setting that survives a restart: the entrypoint exposes no effort variable, the
+#: run config's `effort` is rewritten to `high` on every container start, and the launcher deletes
+#: the shared Chat-settings file. So the default lives here, in the client.
+#: Measured on this P100 (temperature 1.0): code task right at `low` in 4.7 s vs 18.6 s at `high`,
+#: while `off` answers it wrong in 1.9 s; short factual questions are right at every level.
+#: `off` is therefore not the default - it is opt-in, per request.
+STRATA_REASONING_EFFORT = "low"
+
+
+def strata_effort_default(data: dict) -> dict:
+    """Put the Strata thinking default into a chat body, unless the caller chose one already.
+
+    A request keeps its own choice when it names `reasoning_effort`, or when it speaks to the chat
+    template at all (`chat_template_kwargs.reasoning_effort` / `enable_thinking`) - those win.
+    """
+    if not isinstance(data, dict) or data.get("reasoning_effort"):
+        return data
+    ctk = data.get("chat_template_kwargs") or {}
+    if isinstance(ctk, dict) and (ctk.get("reasoning_effort") or "enable_thinking" in ctk):
+        return data
+    data["reasoning_effort"] = STRATA_REASONING_EFFORT
+    return data
+
+
 NODE_PROMPT_TEXT = "57:27"
 NODE_RESOLUTION = "57:13"
 NODE_KSAMPLER = "57:3"
