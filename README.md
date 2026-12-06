@@ -309,7 +309,7 @@ curl -s localhost:8000/status | python3 -m json.tool | grep -A4 '"strata"'   # c
 ### Benchmarks
 | Endpoint | Method | Description |
 |---|---|---|
-| `/api/benchmarks` | `GET` | Queries SQLite. Returns ranked list with **3 Quality Filters**, `avg_score`, `score_stddev`, `category_label`, and `runs_count` |
+| `/api/benchmarks` | `GET` | Queries SQLite. Returns ranked list with **3 Quality Filters**, `avg_score`, `score_stddev`, `category_label`, and `runs_count`. A Strata row is `is_ready` only while Strata's `/models` still lists it; a deleted model comes back `is_retired` and stays revealable |
 | `/api/benchmarks/run` | `POST` | Starts a background benchmark — supports `execution_mode` (`full`/`fast_screen`) and `temperature` params |
 | `/api/benchmarks/aggregate` | `POST` | Manually triggers multi-run statistical aggregation & auto-categorization for a model |
 | `/api/benchmarks/judge` | `POST` | Sequentially scores a target run using the AI Judge model |

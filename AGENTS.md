@@ -129,6 +129,13 @@ The backend is a **thin FastAPI router** (`app/main.py`) that delegates all busi
 
 **Single-file services (intentionally kept whole):**
 
+- `services/benchmark/reader.py`: ranking rows. For llama-server a tested model with no current INI block is
+  retired; for Strata the same test is now made against the server's own `/models` list
+  (`list_strata_models()`), because Strata has no INI — a tested row is ready only while the server
+  still serves that model, and retired (revealable) once it is gone. It used to mark every Strata
+  row ready for ever, so deleted models (`inkling-2-mini-sq-10`, `qwen3.8-flash-next-coder-iq1_m`)
+  kept showing up as online. Fetched once per request; if the list cannot be read the rows fail
+  closed to retired, the same direction as an empty INI.
 * **`docker_svc.py`**: Container lifecycle (start/stop/restart for both `llama-server` and `llama-server-mini` + App Manager containers `llm-mobile`/`comfyui`/`localnginx`/`kokoro-tts` via `_MANAGED_APP_CONTAINERS` + `get_status()` → `localnginx`), system stats via MQTT (Tesla P100 + GTX 1060), log retrieval, self-healing MQTT telemetry listener (reconnect + stale-data watchdog).
 * **`llm_lifecycle.py`**: LLM idle-unload watchdog — unloads the loaded model from each llama-server instance and Strata after `LLM_IDLE_UNLOAD_SECONDS` (default 600s) of no inference activity to free VRAM per GPU and system RAM (Strata resident experts); guarded against benchmarks and active ComfyUI generation. Mirrors the ComfyUI idle-watchdog pattern.
 * **`model_svc.py`**: Model scanning, loading, INI management (`models.ini` + `modelg.ini`), weight deletion — supports both primary and mini servers.

@@ -273,6 +273,34 @@ async def get_benchmarks(show_all: bool = False, server: Optional[str] = None) -
         secondary_tested_names = set()
         strata_tested_names = set()
 
+        # What the Strata server still serves (its /models list). A row for a model that is no
+        # longer on it is history, exactly like a llama-server row with no INI block - it used to
+        # be marked ready for ever, which is why deleted models kept showing up as online.
+        strata_online_names: set[str] = set()
+        try:
+            for sm in (await list_strata_models()).get("models", []):
+                mid = sm.get("filename")
+                if not mid:
+                    continue
+                low = mid.lower()
+                strata_online_names.add(low)
+                strata_online_names.add(_clean_model_id(mid))
+                if low.endswith(".gguf"):
+                    strata_online_names.add(low[:-5])
+                else:
+                    strata_online_names.add(low + ".gguf")
+        except Exception as e:
+            # No list (server down): nothing counts as online, so every row is history until it
+            # answers again - the same fail-closed direction as an empty INI.
+            print(f"[Benchmarks API] could not read the Strata model list: {e}")
+
+        def _strata_row_state(model_id: str, model_name: str) -> tuple[bool, bool]:
+            """(is_ready, is_retired) for a tested Strata row: ready only while the server has it."""
+            for key in {model_id.lower(), _clean_model_id(model_id), model_name.lower()}:
+                if key and key in strata_online_names:
+                    return True, False
+            return False, True
+
         for r in rows:
             model_name = r["name"] or r["model_id"]
             name_low = model_name.lower()
@@ -306,12 +334,12 @@ async def get_benchmarks(show_all: bool = False, server: Optional[str] = None) -
                     strata_tested_names.add(name_low[:-5])
                 else:
                     strata_tested_names.add(name_low + ".gguf")
-                # Strata models are served dynamically (no INI); mark ready when tested.
-                is_model_ready = True
+                # Strata models are served dynamically (no INI): ready while the server still has
+                # the model, retired (revealable) once it is gone.
+                is_model_ready, is_retired = _strata_row_state(r["model_id"], model_name)
                 in_models_ini = False
                 in_modelg_ini = False
                 in_strata = True
-                is_retired = False
             else:
                 tested_names = (
                     primary_tested_names if bench_server == "primary"
