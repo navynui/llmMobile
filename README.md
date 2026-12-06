@@ -26,7 +26,7 @@ graph TD
 ## 🚀 Key Features
 
 ### 1. 🧠 Dual LLM Orchestration & Server Control
-* **Multi-Server Management:** Independently start, stop, restart, and monitor health of **two `llama-server` instances** — primary (Tesla P100, port 8080) and secondary (GTX 1060, port 8081) — **plus the Strata server** (`strata-qwen4`, port 8090).
+* **Multi-Server Management:** Independently start, stop, restart, and monitor health of **two `llama-server` instances** — primary (Tesla P100, port 8080) and secondary (GTX 1060, port 8081) — **plus the Strata server** (container `strata`, port 8090).
 * **Per-Server Model Control:** Each server has its own model preset INI file (`models.ini` for primary, `modelg.ini` for secondary) with full load/unload, scan, and delete capabilities.
 * **Stream Logs:** Live container output streaming from any managed server, including Strata, directly in the UI.
 
@@ -192,15 +192,17 @@ The app manages two independent `llama-server` instances plus the Strata endpoin
 |---|---|---|---|---|---|
 | **Primary** | `llm-server` | 8080 | GPU 0 (Tesla P100) | `models.ini` | Main inference server |
 | **Secondary** | `llm-server-mini` | 8081 | GPU 1 (GTX 1060) | `modelg.ini` | Secondary / lightweight models |
-| **Strata** | `strata-qwen4` | 8090 | GPU 0 (Tesla P100) | — (Strata-managed) | Qwen4-35B-A3B Compact |
+| **Strata** | `strata` | 8090 | GPU 0 (Tesla P100) | — (Strata-managed) | Qwen4-35B-A3B Compact |
 
 Both `llama-server`s share the same `/models` volume but maintain separate model preset configurations.
 
-The **Strata** row is container `strata-qwen4` (image `strata:0.2.28-qwen4-pascal`), deployed from
-`~/dev/strata` and controlled here through the published port `8090`. It replaced the v0.2.21
-Inkling-2-Mini container (`strata`), which still exists but is stopped — see `AGENTS.md`
-("Multi-Server Architecture") for what that changed in the code, and note that only one of Strata
-or the Primary llama-server should hold a model at a time since both use the P100.
+The **Strata** row is container `strata` (image `strata:0.2.28-qwen4-pascal`), deployed from
+`~/dev/strata` and controlled here through the published port `8090`. The container kept its
+name; what changed on 2026-12-06 is the model — Qwen4-35B-A3B Compact instead of Inkling-2-Mini
+SQ-10. See `AGENTS.md` ("Multi-Server Architecture"): because a Strata server is identified by port
+8090 and not by name, only the stop timeout needed raising. Note that Strata now holds essentially
+the whole P100 (14.1 of 16 GiB VRAM, ~27 of 31 GiB RAM), so while it serves, the Primary
+llama-server cannot load a large model.
 
 ---
 
@@ -234,13 +236,13 @@ docker compose up -d --force-recreate llm-mobile
 ```
 Mobile portal at `http://localhost:8000`.
 
-This build (`llmaCPP/docker-compose.yml` → `image: llmacpp-llm-mobile:qwen4`) is the one that
-manages the **`strata-qwen4`** Strata container. The older build tag `llmacpp-llm-mobile` still
-names the stopped v0.2.21 Inkling container; the difference is the `_MANAGED_LLM_SERVERS` entry in
-`services/docker_svc.py`. Verify after deploying:
+There is one image and one tag, `llmacpp-llm-mobile:latest` — the default compose build tag; the
+`llm-mobile` service in `llmaCPP/docker-compose.yml` deliberately does not pin an `image:`, so no
+second tag can drift from it. It manages the Strata container `strata` (Qwen4-35B-A3B Compact since
+2026-12-06). Verify after deploying:
 
 ```bash
-curl -s localhost:8000/status | python3 -m json.tool | grep -A4 '"strata"'   # container: strata-qwen4
+curl -s localhost:8000/status | python3 -m json.tool | grep -A4 '"strata"'   # container: strata
 ```
 
 ---

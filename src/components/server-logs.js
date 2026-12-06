@@ -182,8 +182,8 @@ export class ServerLogs extends LitElement {
                 LLM Server
               </button>
               <button 
-                class="logs-tab-btn ${this.logContainer === 'strata-qwen4' ? 'active' : ''}" 
-                @click="${() => this._switchLogsTab('strata-qwen4')}"
+                class="logs-tab-btn ${this.logContainer === 'strata' ? 'active' : ''}" 
+                @click="${() => this._switchLogsTab('strata')}"
               >
                 Strata
               </button>

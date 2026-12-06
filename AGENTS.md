@@ -35,31 +35,32 @@ The app manages **two independent `llama-server` instances** plus the **Strata i
 |---|---|---|---|---|
 | **Primary** | `llm-server` | 8080 | GPU 0 (Tesla P100) | `models.ini` |
 | **Secondary** | `llm-server-mini` | 8081 | GPU 1 (GTX 1060) | `modelg.ini` |
-| **Strata** | `strata-qwen4` (`localhost:8090`) | 8090 | Pascal CUDA12, `strata-q4-lite` 0.1.74 | Auto-detected (`/models`) |
+| **Strata** | `strata` (`localhost:8090`) | 8090 | Pascal CUDA12, `strata-q4-lite` 0.1.75.1 | Auto-detected (`/models`) |
 
 Primary and Secondary share the `/models` volume with dedicated INI files, while Strata exposes port 8090 (`host.docker.internal:8090` / `localhost:8090`) accessible from the Chat tab. Strata v0.2.x gates `/models`, `/v1/load`, `/v1/unload`, `/v1/chat/completions`, `/props` and `/slots` behind an API key: set `STRATA_API_KEY` or `STRATA_API_KEY_FILE` (the llmaCPP compose mounts Strata's state dir at `/run/strata-state`). All Strata calls send `Authorization: Bearer <key>` via `utils.common.get_strata_headers()`.
 
-**The Strata container was replaced (2026-12-06).** It is `strata-qwen4` (image
-`strata:0.2.28-qwen4-pascal`, Qwen4-35B-A3B Compact), deployed from `~/dev/strata` and no longer
-part of this repo. The previous container `strata` (`ghcr.io/niko1221/strata:0.2.21-cuda12`,
-Inkling-2-Mini SQ-10) still exists but is stopped. What that changed in this app:
+**The Strata *model* changed (2026-12-06); the container name did not.** The container is
+`strata`, exactly as it always was, but now runs **Qwen4-35B-A3B Compact** on
+`strata:0.2.28-qwen4-pascal` instead of Inkling-2-Mini SQ-10 on
+`ghcr.io/niko1221/strata:0.2.21-cuda12`. It is deployed from `~/dev/strata`, never from this repo.
 
-- `services/docker_svc.py`: the `_MANAGED_LLM_SERVERS` entry for the Strata server names
-  container `strata-qwen4`. The server **key stays `"strata"`** — the API routes
-  (`/api/llm-strata/...`, `/api/chat-strata/completions`), `_SERVER_URLS`, `is_strata_url()` and
-  the idle watchdog all identify a Strata server by **port 8090**, not by container name.
+Because everything in this app identifies a Strata server by **port 8090** rather than by container
+name, exactly one line of code needed to change:
+
 - `services/docker_svc.py`: `STRATA_STOP_TIMEOUT = 120` replaces `stop(timeout=10)` /
   `restart(timeout=10)`. The SDK's timeout overrides the container's `stop_grace_period`, and a
   34 GB model unload does not fit in 10 s — it ends in a SIGKILL mid-unload.
-- `services/vram_svc.py` and `get_logs()`: name `strata-qwen4` for the log/VRAM lookups.
-  `get_logs()` also maps the old spelling `"strata"` → `strata-qwen4` so a cached frontend or a
-  scripted call cannot silently read the stopped container.
-- `src/components/server-tab.js`, `src/components/server-logs.js`: the Strata pill and logs tab
-  name `strata-qwen4`.
+
+The registry entry, `vram_svc.py`, `get_logs()` and the frontend all still name the container
+`strata`, and the server key stays `"strata"` for the API routes
+(`/api/llm-strata/...`, `/api/chat-strata/completions`), `_SERVER_URLS`, `is_strata_url()` and the
+idle watchdog. The image is `llmacpp-llm-mobile:latest` — one image, one tag, the default compose
+build tag (`~/llmaCPP/docker-compose.yml` sets `STRATA_URL` explicitly).
 
 The Strata API key is unchanged: the same state volume is mounted at `/run/strata-state`, so no
-credential moved. Note that Strata runs on the same P100 as the Primary llama-server — only one of
-them should hold a model at a time.
+credential moved. Note that Strata now holds essentially the whole P100 — 14.1 of 16 GiB of VRAM
+and ~27 of 31 GiB of RAM, because the newer engine locks its 20.3 GiB PLE table in RAM — so while
+Strata is serving, the Primary llama-server cannot load a large model either.
 
 
 ### ComfyUI On-Demand Lifecycle

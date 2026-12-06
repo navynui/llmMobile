@@ -49,12 +49,12 @@ def set_docker_client(client):
 _MANAGED_LLM_SERVERS = [
     {"name": "llama-server",      "container": "llm-server",      "label": "Primary (llama-server)"},
     {"name": "llama-server-mini", "container": "llm-server-mini", "label": "Secondary (llama-server-mini)"},
-    # Qwen4-35B-A3B on the P100: service `strata-qwen4` in ~/dev/strata (docker-compose.yaml,
-    # compose profile "qwen4"), image strata:0.2.28-qwen4-pascal. It replaced the v0.2.21
-    # Inkling container, which is still present under the name `strata` but stopped.
+    # Strata (port 8090). Since 2026-12-06 the container is called `strata` again, but it now
+    # runs Qwen4-35B-A3B Compact on strata:0.2.28-qwen4-pascal instead of Inkling-2-Mini SQ-10
+    # on ghcr.io/niko1221/strata:0.2.21-cuda12. Deployed from ~/dev/strata.
     # The server KEY stays "strata": the URL, the API routes (/api/llm-strata/...) and the
     # idle watchdog all key off port 8090, not the container name.
-    {"name": "strata",            "container": "strata-qwen4",     "label": "Strata Qwen4 (strata-qwen4)"},
+    {"name": "strata",            "container": "strata",          "label": "Strata (strata)"},
 ]
 
 # Unloading a Strata model is not instant: the Qwen4 pack plus its PLE table is ~34 GB and the
@@ -379,14 +379,7 @@ def start_mqtt_watchdog():
     t.start()
 
 
-# The Strata logs button used to name the container directly (`strata`, the v0.2.21 Inkling
-# container, now stopped). It now names `strata-qwen4`; keep the old spelling working so a cached
-# frontend or a scripted call cannot silently read the wrong container.
-_LOG_CONTAINER_ALIASES = {"strata": "strata-qwen4"}
-
-
 def get_logs(container_name: str = "llm-server", lines: int = 100):
-    container_name = _LOG_CONTAINER_ALIASES.get(container_name, container_name)
     cli = get_docker_client()
     if not cli:
         raise HTTPException(status_code=500, detail="Docker client not initialized.")
