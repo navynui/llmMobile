@@ -49,8 +49,18 @@ def set_docker_client(client):
 _MANAGED_LLM_SERVERS = [
     {"name": "llama-server",      "container": "llm-server",      "label": "Primary (llama-server)"},
     {"name": "llama-server-mini", "container": "llm-server-mini", "label": "Secondary (llama-server-mini)"},
-    {"name": "strata",            "container": "strata",          "label": "Strata (strata)"},
+    # Qwen4-35B-A3B on the P100: service `strata-qwen4` in ~/dev/strata (docker-compose.yaml,
+    # compose profile "qwen4"), image strata:0.2.28-qwen4-pascal. It replaced the v0.2.21
+    # Inkling container, which is still present under the name `strata` but stopped.
+    # The server KEY stays "strata": the URL, the API routes (/api/llm-strata/...) and the
+    # idle watchdog all key off port 8090, not the container name.
+    {"name": "strata",            "container": "strata-qwen4",     "label": "Strata Qwen4 (strata-qwen4)"},
 ]
+
+# Unloading a Strata model is not instant: the Qwen4 pack plus its PLE table is ~34 GB and the
+# engine unloads it on SIGTERM. `docker stop(timeout=N)` overrides the container's own
+# stop_grace_period, so 10 s would SIGKILL it mid-unload; match the compose value (2 m).
+STRATA_STOP_TIMEOUT = 120
 
 
 def _llm_server_by_name(name: str) -> dict | None:
@@ -204,7 +214,7 @@ def stop_llm_server(name: str):
             raise HTTPException(status_code=500, detail="Docker client not initialized.")
         try:
             c = _docker_client.containers.get(entry["container"])
-            c.stop(timeout=10)
+            c.stop(timeout=STRATA_STOP_TIMEOUT)
             return {"detail": f"Stopped {entry['container']}"}
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
@@ -219,7 +229,7 @@ def restart_llm_server(name: str):
             raise HTTPException(status_code=500, detail="Docker client not initialized.")
         try:
             c = _docker_client.containers.get(entry["container"])
-            c.restart(timeout=10)
+            c.restart(timeout=STRATA_STOP_TIMEOUT)
             return {"detail": f"Restarted {entry['container']}"}
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
@@ -369,7 +379,14 @@ def start_mqtt_watchdog():
     t.start()
 
 
+# The Strata logs button used to name the container directly (`strata`, the v0.2.21 Inkling
+# container, now stopped). It now names `strata-qwen4`; keep the old spelling working so a cached
+# frontend or a scripted call cannot silently read the wrong container.
+_LOG_CONTAINER_ALIASES = {"strata": "strata-qwen4"}
+
+
 def get_logs(container_name: str = "llm-server", lines: int = 100):
+    container_name = _LOG_CONTAINER_ALIASES.get(container_name, container_name)
     cli = get_docker_client()
     if not cli:
         raise HTTPException(status_code=500, detail="Docker client not initialized.")

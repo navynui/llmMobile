@@ -28,7 +28,7 @@ def get_model_vram_gb(server: str = "primary") -> Optional[float]:
     Reads from the appropriate GPU based on *server*:
       - "primary"   → Tesla P100  (16 GB), stats key vram_percent
       - "secondary" → GTX 1060     (6 GB), stats key vram_percent_gtx
-      - "strata"    → shares GPU 0 with Primary (Pascal CUDA12)
+      - "strata"    → shares GPU 0 with Primary (Strata container `strata-qwen4`, Qwen4-35B-A3B on the P100)
 
     Returns None if telemetry is missing or zero (model not loaded / idle).
     """
@@ -197,7 +197,7 @@ async def wait_for_idle_trigger(log_client=None, timeout: float = 30.0, server: 
         try:
             from services.docker_svc import get_logs as _get_logs
 
-            container_name = "llm-server-mini" if server == "secondary" else "strata" if server == "strata" else "llm-server"
+            container_name = "llm-server-mini" if server == "secondary" else "strata-qwen4" if server == "strata" else "llm-server"
             logs_resp = await asyncio.get_event_loop().run_in_executor(
                 None, lambda: _get_logs(container_name, lines=100)
             )
