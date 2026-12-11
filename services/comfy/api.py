@@ -9,7 +9,7 @@ import websocket as ws_client
 from typing import Optional
 import uuid
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from models.requests import GenerateRequest
@@ -51,11 +51,41 @@ def _make_sub_items(selected_workflows: list[str], req: GenerateRequest) -> list
     return sub_items
 
 
+def _queue_is_active() -> bool:
+    """True when a generation is already running or waiting.
+
+    A follow-up submission while the queue is active only appends work — it
+    does not raise the peak memory footprint — so the capacity gate is skipped
+    in that case. The queue worker re-checks capacity before it starts anyway.
+    """
+    if is_queue_running():
+        return True
+    return any(i.get("status") in ("queued", "running") for i in get_gen_queue())
+
+
+async def _reject_if_no_capacity() -> None:
+    """Refuse a submission up front when ComfyUI could not safely run it.
+
+    Raises HTTP 503 with a human-readable reason so the UI and MCP callers can
+    report *why* llm-mobile will not start ComfyUI, instead of queueing a job
+    that would exhaust host RAM.
+    """
+    from .capacity import ensure_capacity, CapacityError
+
+    try:
+        await ensure_capacity()
+    except CapacityError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
 async def submit_to_queue(req: GenerateRequest) -> dict:
     from services.push_svc import send_push
 
     model = getattr(req, "model", MODEL_ZIMAGE) or MODEL_ZIMAGE
     queue_id = "q" + uuid.uuid4().hex[:8]
+
+    if not _queue_is_active():
+        await _reject_if_no_capacity()
 
     # Build sub_items from selected_workflows if provided (checkbox mode)
     selected = req.selected_workflows or []
@@ -173,6 +203,9 @@ async def submit_edit_to_queue(
 
     queue_id = "q" + uuid.uuid4().hex[:8]
 
+    if not _queue_is_active():
+        await _reject_if_no_capacity()
+
     item = {
         "id": queue_id,
         "prompt": prompt,
@@ -217,6 +250,13 @@ async def submit_edit_to_queue(
 
 def get_queue() -> dict:
     return {"queue": get_queue_snapshot()}
+
+
+async def get_comfy_capacity(allow_unload: bool = True) -> dict:
+    """Public capacity report so callers can pre-flight before submitting."""
+    from .capacity import get_capacity_report
+
+    return await get_capacity_report(allow_unload=allow_unload)
 
 
 async def cancel_queue_item(queue_id: str) -> dict:

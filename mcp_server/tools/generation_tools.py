@@ -7,7 +7,7 @@ from mcp.server.fastmcp import FastMCP
 
 from mcp_server.utils import (
     _api_get, _api_post, _api_delete, check_generation_running,
-    check_benchmark_running, get_loaded_model,
+    check_benchmark_running, get_loaded_model, check_comfy_capacity,
 )
 
 
@@ -33,8 +33,9 @@ def register_tools(mcp: FastMCP):
             "- num_images: number of images to generate (1–16, default 1)\n"
             "- model: workflow model — 'zimage' (z-image-turbo, default), "
             "'krea2-turbo', 'boogu-turbo', or 'both' for side-by-side comparison\n"
-            "- force_generate: if True, skip the VRAM check and generate even if "
-            "llama-server is busy (default False)"
+            "- force_generate: if True, do not unload a loaded llama-server model "
+            "before generating (default False). This does NOT bypass the host "
+            "RAM/VRAM safety check."
         ),
     )
     async def generate_image_tool(
@@ -55,7 +56,8 @@ def register_tools(mcp: FastMCP):
         num_images = max(1, min(num_images, 16))
 
         # Check generation queue state
-        if await check_generation_running() and not force_generate:
+        gen_running = await check_generation_running()
+        if gen_running and not force_generate:
             return json.dumps({
                 "status": "ok",
                 "message": (
@@ -63,6 +65,26 @@ def register_tools(mcp: FastMCP):
                     "and will start when the current generation completes."
                 ),
             })
+
+        # Pre-flight: refuse before queueing if the host cannot hold ComfyUI.
+        # This is the exact path that livelocked the box on 2026-12-11 (Strata
+        # loaded + an agent submitting an image job). Skipped while a job is
+        # already running — appending work does not raise the peak footprint.
+        if not gen_running:
+            capacity = await check_comfy_capacity()
+            if capacity.get("blocked"):
+                return json.dumps({
+                    "status": "blocked",
+                    "error": capacity.get("reason"),
+                    "blockers": capacity.get("blockers", []),
+                    "capacity": capacity,
+                    "prompt": prompt[:100],
+                    "hint": (
+                        "llm-mobile refused to start ComfyUI because free RAM/VRAM is "
+                        "insufficient. Unload Strata or wait for other workloads to "
+                        "finish, then retry. force_generate does not override this check."
+                    ),
+                })
 
         body = {
             "prompt": prompt,

@@ -47,6 +47,7 @@ graph TD
 * **Krea2 Identity Edit:** Load one image for text-guided editing, or two images to transfer a subject from image B into image A (steps slider 4–12).
 * **Batch Generation:** Trigger single or multiple image generation requests.
 * **On-Demand Lifecycle:** ComfyUI auto-starts when you submit a generation and auto-stops after **10 minutes idle** (watchdog). A status chip on the Generator tab shows `off` / `starting` / `ready` with manual Start/Stop buttons (4s polling).
+* **Capacity Guard:** Every submit and start path first checks that the host can actually hold a ComfyUI job (RAM, P100 VRAM, and whether a blocking model such as Strata is loaded). When resources are insufficient the request is refused with a human-readable reason instead of starting ComfyUI and risking a host livelock. See `services/comfy/capacity.py` and `GET /api/comfyui/capacity`.
 * **Interactive Local Gallery:** Premium responsive layout with full-screen viewer (mobile lightbox), zoom capabilities, and generation metadata inspector.
 
 ### 4. 📊 Automated AI-as-a-Judge Benchmarking & Multi-Run Aggregation
@@ -110,6 +111,7 @@ llmMobile/
 │   ├── comfy/                    # ComfyUI image pipeline (sub-package)
 │   │   ├── __init__.py, client.py, workflow.py, comfyio.py
 │   │   ├── queue_state.py, worker.py, api.py, lifecycle.py
+│   │   ├── capacity.py           # Pre-flight RAM/VRAM gate + structured capacity report
 │   ├── download/                 # Model download queue (sub-package)
 │   │   ├── __init__.py, state.py, hf.py, worker.py, api.py
 │   ├── benchmark/                # Benchmark execution & scoring (sub-package)
@@ -324,9 +326,10 @@ curl -s localhost:8000/status | python3 -m json.tool | grep -A4 '"strata"'   # c
 | `/api/generate/edit` | `POST` | Krea2 identity edit (multipart: prompt, steps, image_a, optional image_b) |
 | `/api/comfy/free` | `POST` | Free ComfyUI VRAM cache |
 | `/api/comfyui/status` | `GET` | ComfyUI container + HTTP readiness (`off`/`starting`/`ready`), idle seconds, auto-stop countdown |
-| `/api/comfyui/start` | `POST` | Start the ComfyUI container on demand |
+| `/api/comfyui/capacity` | `GET` | Pre-flight RAM/VRAM report (`ok`, `blocked`, `reason`, `blockers`, `required`, `available`, `loaded`); `?allow_unload=false` measures only currently free resources |
+| `/api/comfyui/start` | `POST` | Start the ComfyUI container on demand (capacity-gated; `?force=true` bypasses the capacity check — operator override) |
 | `/api/comfyui/stop` | `POST` | Stop the ComfyUI container |
-| `/api/apps/{name}/start\|stop\|restart` | `POST` | App Manager — docker control for `llm-mobile`, `comfyui`, `localnginx` (nginx), `kokoro-tts` (via `_MANAGED_APP_CONTAINERS` in `docker_svc.py`) |
+| `/api/apps/{name}/start\|stop\|restart` | `POST` | App Manager — docker control for `llm-mobile`, `comfyui`, `localnginx` (nginx), `kokoro-tts` (via `_MANAGED_APP_CONTAINERS` in `docker_svc.py`). `comfyui` start/restart is routed through the capacity gate instead of a raw `docker start`. |
 
 ### MCP Server (for LLM Agent Access)
 | Tool Name | Description | Safety Guardrails |
@@ -338,7 +341,7 @@ curl -s localhost:8000/status | python3 -m json.tool | grep -A4 '"strata"'   # c
 | `download_model` | Download from HuggingFace | ✅ Disk space check, ✅ duplicate check |
 | `run_benchmark` | Run 5-round benchmark | ✅ State conflict check, ✅ model loaded check |
 | `run_benchmark_queue` | Run multi-model benchmark queue | ✅ All models exist check, ✅ estimated time |
-| `generate_image` | Queue image generation | ✅ Prompt validation, ✅ num_images clamp |
+| `generate_image` | Queue image generation | ✅ Prompt validation, ✅ num_images clamp, ✅ capacity pre-flight (`status="blocked"` before queueing) |
 | `delete_gallery_images` | Delete gallery images | ✅ Requires `confirm=True` |
 | `start_server` / `stop_server` / `restart_server` | Server lifecycle | ✅ Benchmark conflict check on stop/restart |
 | `save_ini_config` | Save server configuration | ✅ INI syntax validation |
@@ -420,3 +423,10 @@ This repository implements the complete roadmap for the `llmMobile` project:
 ### App Manager — localnginx Control (was okf-graph, renamed 2026-12-06)
 - **Phase U – okf-graph Docker Control**: Added `okf-graph` (`nginx:alpine`, container `okf-graph`) to the Server-tab **App Manager** grid below `comfyui`. Backend: `services/docker_svc.py` exposes `okf-graph` via `_MANAGED_APP_CONTAINERS` (`POST /api/apps/okf-graph/{start|stop|restart}`) and `get_status()` returns `okf_graph` (`_container_info("okf-graph")`) alongside `comfyui`/`kokoro`. Frontend: `src/components/server-status-card.js` renders an `okf-graph` card (status badge, image, uptime) with Start/Stop/Restart, mirroring `comfyui` without the Free-VRAM button. Polled via existing `/status`.
 - **2026-12-06 – okf-graph → localnginx**: the `okf-graph` container and its compose project are gone; the replacement is **`localnginx`** (`nginx:alpine`, compose project `localnginx`, service `web`, compose dir `/home/nui/dev/localnginx`, host port `8011` → container `80`). `_MANAGED_APP_CONTAINERS`, the `get_status()` key (`localnginx`) and the App Manager card all name `localnginx` now; the endpoints are `POST /api/apps/localnginx/{start|stop|restart}`. Nothing runs compose for it — the App Manager uses `docker start/stop/restart` on the container like every other tile, so the compose file's location only matters if you deploy it by hand.
+
+### ComfyUI Capacity Guard (Phase V)
+- **Phase V – Pre-flight RAM/VRAM gate for ComfyUI**: `services/comfy/capacity.py` refuses to start or queue a ComfyUI job when the host cannot hold it, and returns a structured report (`blocked`, `reason`, `blockers`, `required`, `available`, `loaded`, `telemetry`). It exists because an agent-submitted image job auto-started ComfyUI while Strata held ~20 GB of mlocked PLE in RAM and ~14 GB of the P100, and the 32 GB host livelocked in zram reclaim on 2026-12-11.
+  - **Blockers:** a loaded model on a server listed in `COMFY_BLOCK_WHEN_LOADED` (default `strata`); projected free RAM below `COMFY_REQUIRED_RAM_GB + SYSTEM_RESERVE_RAM_GB` (default 22 + 2 GB); projected free P100 VRAM below `COMFY_REQUIRED_VRAM_GB` (default 12 GB); stale/missing MQTT telemetry (`COMFY_TELEMETRY_MAX_AGE_SECONDS`, default 120 s — fails closed, with a short `COMFY_TELEMETRY_WAIT_SECONDS` startup grace).
+  - **Enforcement points:** `ensure_comfy_ready()` (queue worker + persisted-queue retry), `start_comfy()` (manual Generator chip and App Manager tile, `allow_unload=False` and a small idle-boot footprint), `submit_to_queue()` / `submit_edit_to_queue()` (HTTP 503 with the reason, skipped when a generation is already active because a follow-up only appends work), and the MCP `generate_image` tool (returns `{"status": "blocked", ...}` before queueing).
+  - **Reporting:** `GET /api/comfyui/capacity` exposes the report; the same `reason`/`blockers` are surfaced to the UI and MCP callers. `force_generate` does **not** bypass the gate; the operator escape hatches are `COMFY_CAPACITY_ENFORCE=0` (report only) and `COMFY_BLOCK_WHEN_LOADED=""` (restore auto-unload of a loaded model).
+  - `swap_vram_for_generation()` still unloads llama-server/Strata once a job is admitted. The guard deliberately treats a loaded `strata` as a hard blocker rather than relying on that unload, because the two workloads together do not fit on this host.

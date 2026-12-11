@@ -28,12 +28,25 @@ MCP_SERVER_HOST = os.environ.get("MCP_SERVER_HOST", "0.0.0.0")
 
 API_BASE = "http://localhost:8000"
 
+def _http_detail(resp) -> str:
+    """Extract a FastAPI ``detail`` (or the raw body) from an error response."""
+    try:
+        data = resp.json()
+        if isinstance(data, dict) and data.get("detail"):
+            return str(data["detail"])
+    except Exception:
+        pass
+    text = (resp.text or "").strip()
+    return text[:500] if text else resp.reason_phrase
+
+
 async def _api_get(path: str) -> dict:
     """GET a FastAPI endpoint and return parsed JSON."""
     import httpx
     async with httpx.AsyncClient(timeout=10.0) as c:
         resp = await c.get(f"{API_BASE}{path}")
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            raise RuntimeError(f"HTTP {resp.status_code}: {_http_detail(resp)}")
         return resp.json()
 
 
@@ -42,7 +55,8 @@ async def _api_post(path: str, body: dict = None) -> dict:
     import httpx
     async with httpx.AsyncClient(timeout=30.0) as c:
         resp = await c.post(f"{API_BASE}{path}", json=body or {})
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            raise RuntimeError(f"HTTP {resp.status_code}: {_http_detail(resp)}")
         return resp.json()
 
 
@@ -51,7 +65,8 @@ async def _api_delete(path: str) -> dict:
     import httpx
     async with httpx.AsyncClient(timeout=10.0) as c:
         resp = await c.delete(f"{API_BASE}{path}")
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            raise RuntimeError(f"HTTP {resp.status_code}: {_http_detail(resp)}")
         return resp.json()
 
 
@@ -86,6 +101,28 @@ async def check_generation_running() -> bool:
         return False
     except Exception:
         return False
+
+
+async def check_comfy_capacity(allow_unload: bool = True) -> dict:
+    """Return the ComfyUI pre-flight RAM/VRAM report.
+
+    Fails open (``blocked=False``) when the report endpoint itself is
+    unreachable — the submit endpoint still enforces the gate, so this only
+    affects how early the caller learns about it.
+    """
+    try:
+        query = "true" if allow_unload else "false"
+        return await _api_get(f"/api/comfyui/capacity?allow_unload={query}")
+    except Exception as e:
+        return {
+            "ok": True,
+            "blocked": False,
+            "enforced": False,
+            "reason": "",
+            "blockers": [],
+            "unavailable": True,
+            "error": str(e),
+        }
 
 
 async def check_disk_space_gb() -> float:

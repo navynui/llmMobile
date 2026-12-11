@@ -52,6 +52,7 @@ from services.comfy.api import (
     cancel_queue_item as svc_cancel_queue_item,
     clear_completed as svc_clear_completed,
     stream_queue as svc_stream_queue,
+    get_comfy_capacity as svc_get_comfy_capacity,
 )
 from services.comfy.comfyio import _free_comfy_cache as svc_free_comfy_cache, _upload_comfy_image
 from services.comfy.api import submit_edit_to_queue as svc_submit_edit_to_queue
@@ -147,16 +148,23 @@ def route_restart_llm_server(name: str):
     return restart_llm_server(name)
 
 @app.post("/api/apps/{name}/start")
-def route_start_app_container(name: str):
-    return start_app_container(name)
+async def route_start_app_container(name: str):
+    # The App Manager tile must obey the same ComfyUI capacity gate as the
+    # Generator chip; a raw docker start would bypass it.
+    if name == "comfyui":
+        return await svc_start_comfy()
+    return await asyncio.to_thread(start_app_container, name)
 
 @app.post("/api/apps/{name}/stop")
 def route_stop_app_container(name: str):
     return stop_app_container(name)
 
 @app.post("/api/apps/{name}/restart")
-def route_restart_app_container(name: str):
-    return restart_app_container(name)
+async def route_restart_app_container(name: str):
+    if name == "comfyui":
+        await svc_stop_comfy()
+        return await svc_start_comfy()
+    return await asyncio.to_thread(restart_app_container, name)
 
 # ───────────────────────────────────────────────
 # REST endpoints – model management
@@ -319,14 +327,20 @@ def route_comfyui_status():
     return svc_get_comfy_status()
 
 
+@app.get("/api/comfyui/capacity")
+async def route_comfyui_capacity(allow_unload: bool = True):
+    """Pre-flight RAM/VRAM check for a ComfyUI generation job."""
+    return await svc_get_comfy_capacity(allow_unload=allow_unload)
+
+
 @app.post("/api/comfyui/start")
-def route_comfyui_start():
-    return svc_start_comfy()
+async def route_comfyui_start(force: bool = False):
+    return await svc_start_comfy(force=force)
 
 
 @app.post("/api/comfyui/stop")
-def route_comfyui_stop():
-    return svc_stop_comfy()
+async def route_comfyui_stop():
+    return await svc_stop_comfy()
 
 
 @app.post("/api/generate/edit")

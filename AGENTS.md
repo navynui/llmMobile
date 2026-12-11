@@ -366,6 +366,16 @@ The statistical aggregation engine in `services/benchmark/aggregation.py` must n
 * **`CATEGORY_LABELS`** maps raw category keys to display emoji strings. Always import from `services/benchmark/aggregation.py` — never redefine inline.
 * **Execution modes:** `fast_screen` runs 3 rounds (Knowledge QA + Code Generation + Abstract Reasoning). `full` runs all 5 rounds. `run_count`/`execution_mode`/`temperature` are forwarded to the **queue** (`run_benchmark_queue_task`), which runs N passes per model (each own `test_runs` row + `run_number`/`run_group_id`) and batch-grades them. `speed_multi` is currently unimplemented in the runner (falls through to `full`). Do not rename these modes without updating `runner.py`, `api.py`, `models/requests.py`, and the frontend `_logic.js`.
 
+### 16. ComfyUI Must Never Start Without Capacity
+
+`services/comfy/capacity.py` is the single source of truth for "can ComfyUI run right now". Do not bypass it when adding a new start/submit path:
+
+* `ensure_comfy_ready()` checks before starting the container (covers the queue worker and persisted-queue retries); `start_comfy()` checks the manual button with `allow_unload=False`; both submit endpoints check before queueing (skipped only when a generation is already active, because appending work does not raise the peak).
+* A loaded `strata` model is a **hard blocker** by default (`COMFY_BLOCK_WHEN_LOADED=strata`). Do not "fix" this by relying on `swap_vram_for_generation()`: the Strata PLE table + ComfyUI's model set do not fit in 32 GB, and the point is to refuse and report, not to unload the user's chat model.
+* The gate fails closed on stale MQTT telemetry. Do not add a `psutil`/`nvidia-smi` fallback to make it pass (same rule as `/system_stats`).
+* `force_generate` does **not** bypass the gate. The operator override is `COMFY_CAPACITY_ENFORCE=0`.
+* New callers should read `GET /api/comfyui/capacity` first and surface `reason`/`blockers`; MCP `generate_image` already does and returns `status="blocked"`.
+
 ---
 
 ## 💾 Path Configuration Guide
@@ -434,6 +444,13 @@ The entire codebase has been refactored from monolithic files into focused, sing
 * `get_quantization_from_name` is canonical in `utils/common.py` — import from there, not from service modules.
 * `services/vram_svc.py` is a shared leaf — never import `benchmark` or `comfy` from it; the dependency arrow is one-way.
 * Legacy `services/<name>_svc.py` compat files were removed after callers were migrated; imports should now target the sub-package modules directly (e.g., `from services.benchmark.api import run_benchmark`).
+
+### ComfyUI Capacity Guard (Phase V)
+- **Phase V – Pre-flight RAM/VRAM gate for ComfyUI**: `services/comfy/capacity.py` refuses to start or queue a ComfyUI job when the host cannot hold it, and returns a structured report (`blocked`, `reason`, `blockers`, `required`, `available`, `loaded`). It exists because an agent-submitted image job auto-started ComfyUI while Strata held ~20 GB of RAM and the P100, and the 32 GB host livelocked in zram reclaim on 2026-12-11.
+- Enforcement points: `ensure_comfy_ready()` (queue worker / persisted-queue retry), `start_comfy()` (manual Generator button, `allow_unload=False`), `submit_to_queue()` / `submit_edit_to_queue()` (HTTP 503 with the reason, skipped when a generation is already active because a follow-up only appends work).
+- Telemetry comes from the MQTT cache only; the guard **fails closed** when the last reading is older than `COMFY_TELEMETRY_MAX_AGE_SECONDS` (default 120s). It blocks when a model is loaded on a server listed in `COMFY_BLOCK_WHEN_LOADED` (default `strata`) and when projected free RAM/VRAM is below `COMFY_REQUIRED_RAM_GB + SYSTEM_RESERVE_RAM_GB` (default 22+2 GB) / `COMFY_REQUIRED_VRAM_GB` (default 12 GB).
+- Callers get the report up front: `GET /api/comfyui/capacity` and the MCP `generate_image` tool returns `{"status": "blocked", "error": ..., "capacity": ...}` before it POSTs. `force_generate` does **not** bypass the host gate; the operator escape hatch is `COMFY_CAPACITY_ENFORCE=0`.
+- `swap_vram_for_generation()` is still the thing that unloads llama-server/Strata once a job is admitted. The guard deliberately treats a loaded `strata` as a blocker (`allow_unload=True` still refuses it) rather than relying on the unload, because the two workloads together do not fit on this host.
 
 ---
 

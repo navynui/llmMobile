@@ -103,7 +103,7 @@ def get_comfy_status() -> dict:
 # ───────────────────────────────────────────────
 # Manual start / stop
 # ───────────────────────────────────────────────
-def start_comfy() -> dict:
+async def start_comfy(force: bool = False) -> dict:
     client = get_docker_client()
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized.")
@@ -117,13 +117,36 @@ def start_comfy() -> dict:
     if c.status == "running":
         touch_activity()
         return {"detail": "ComfyUI is already running.", "status": get_comfy_status()["status"]}
+
+    # Manual start is the dangerous path from the incident: refuse to boot
+    # ComfyUI while Strata (or another configured server) still holds the RAM
+    # and the P100. `force=True` skips this only when an operator asks for it.
+    if not force:
+        from .capacity import (
+            ensure_capacity,
+            CapacityError,
+            START_MIN_FREE_RAM_GB,
+            START_MIN_FREE_VRAM_GB,
+        )
+
+        try:
+            # Booting the idle container only needs a little room; the full job
+            # footprint is enforced by ensure_comfy_ready() when a job runs.
+            await ensure_capacity(
+                allow_unload=False,
+                required_ram_gb=START_MIN_FREE_RAM_GB,
+                required_vram_gb=START_MIN_FREE_VRAM_GB,
+            )
+        except CapacityError as e:
+            raise HTTPException(status_code=503, detail=str(e))
+
     c.start()
     touch_activity()
     print("[ComfyUI Lifecycle] ComfyUI container started on demand.")
     return {"detail": "ComfyUI starting…", "status": "starting"}
 
 
-def stop_comfy() -> dict:
+async def stop_comfy() -> dict:
     client = get_docker_client()
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized.")
@@ -133,7 +156,9 @@ def stop_comfy() -> dict:
         return {"detail": "ComfyUI is not running.", "status": "off"}
     if c.status != "running":
         return {"detail": "ComfyUI is not running.", "status": "off"}
-    c.stop(timeout=30)
+    # docker SDK 7.x only accepts keyword args; to_thread forwards positionals,
+    # so wrap the call in a lambda.
+    await asyncio.to_thread(lambda: c.stop(timeout=30))
     print("[ComfyUI Lifecycle] ComfyUI container stopped.")
     return {"detail": "ComfyUI stopped.", "status": "off"}
 
@@ -145,8 +170,16 @@ async def ensure_comfy_ready() -> dict:
     """Ensure the ComfyUI container is running and HTTP-ready.
 
     Starts the container if it is stopped, then polls /system_stats until it
-    responds. Raises RuntimeError if ComfyUI cannot be made ready.
+    responds. Raises RuntimeError (CapacityError) if there is not enough free
+    RAM/VRAM, or if ComfyUI cannot be made ready.
     """
+    from .capacity import ensure_capacity
+
+    # Gate the start on real, fresh resources. This is what the 2026-12-11
+    # incident was missing: llm-mobile happily booted ComfyUI while Strata was
+    # holding ~20 GB of RAM and the P100, and the host livelocked in reclaim.
+    await ensure_capacity()
+
     state = _container_status()
 
     if state == "running" and await asyncio.to_thread(_comfy_http_ready):
