@@ -373,8 +373,10 @@ The statistical aggregation engine in `services/benchmark/aggregation.py` must n
 * `ensure_comfy_ready()` checks before starting the container (covers the queue worker and persisted-queue retries); `start_comfy()` checks the manual button with `allow_unload=False`; both submit endpoints check before queueing (skipped only when a generation is already active, because appending work does not raise the peak).
 * A loaded `strata` model is a **hard blocker** by default (`COMFY_BLOCK_WHEN_LOADED=strata`). Do not "fix" this by relying on `swap_vram_for_generation()`: the Strata PLE table + ComfyUI's model set do not fit in 32 GB, and the point is to refuse and report, not to unload the user's chat model.
 * The gate fails closed on stale MQTT telemetry. Do not add a `psutil`/`nvidia-smi` fallback to make it pass (same rule as `/system_stats`).
+* When the ComfyUI container is already running, do **not** require the full job footprint again: the worker reuses the model set it has resident, and demanding 22 GB + 12 GB free double-counts it (this caused real HTTP 503s on the second queued job). The gate skips the RAM/VRAM projection while `is_comfyui_running()` is true, keeping only a `SYSTEM_RESERVE_RAM_GB` free-RAM floor; the Strata and telemetry blockers still apply.
 * `force_generate` does **not** bypass the gate. The operator override is `COMFY_CAPACITY_ENFORCE=0`.
 * New callers should read `GET /api/comfyui/capacity` first and surface `reason`/`blockers`; MCP `generate_image` already does and returns `status="blocked"`.
+* **Measured host fuse (2026-12-12):** `~/dev/comfyui-container/docker-compose.yml` uses the default ComfyUI flags plus `mem_limit: 27g` / `memswap_limit: 27g` / `oom_score_adj: 500`. The `--cache-ram 2 4 --disable-pinned-memory` experiment was rejected: zimage cold 80.17 s → 97.9 s (+22%) and the Krea2 peak rose. Do not lower the fuse to 14 GB (the measured cgroup peak is ~27.5 GiB) or re-add those flags without re-running `scripts/comfyui_perf.py`.
 
 ### 17. Strata Loads Are Refused While ComfyUI Is Up
 
@@ -384,6 +386,7 @@ The statistical aggregation engine in `services/benchmark/aggregation.py` must n
 * Block when `is_generation_active()` (worker running or a `queued`/`running` item) **or** the ComfyUI container is up. Do not weaken this to "only while a job runs": ComfyUI keeps its models cached during its 10-minute idle window.
 * A chat is allowed when `_get_loaded_strata_model()` returns a model — the weights are already resident and a turn adds no footprint. Do not call `ensure_loaded()` to check.
 * The guard returns HTTP 409 with an actionable message. `STRATA_BLOCK_DURING_GENERATION=0` is the operator kill switch; do not use it to make a test pass.
+* **Container-level fence (required):** the app guard only covers llm-mobile paths. A manual `docker restart strata` / `docker compose up -d` bypasses it, and Strata re-mlocks ~10 GB on start — this is exactly how the 2026-12-12 livelock happened. The Strata deployment (`~/dev/strata`) therefore sets `restart: "no"` and `gsq/entrypoint.sh` runs `STRATA_PREFLIGHT` on every start (exit 75 unless ≥12 GB free P100 VRAM and ≥18 GB free host RAM). Keep both; `STRATA_PREFLIGHT=0` is the override.
 
 ---
 

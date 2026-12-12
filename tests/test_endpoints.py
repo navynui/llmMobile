@@ -118,7 +118,16 @@ def test_benchmarks_ini_filtering(mock_docker):
         assert b["in_modelg_ini"] is True or b["is_retired"] is True
         assert b["in_models_ini"] is False
 
-def test_strata_endpoints(mock_docker):
+def test_strata_endpoints(mock_docker, monkeypatch):
+    # The guard is live-code: keep this test independent of whether a ComfyUI
+    # container happens to be running on the host.
+    monkeypatch.setattr("services.strata_guard.comfy_generation_active", lambda: False)
+    monkeypatch.setattr("services.strata_guard.comfy_container_running", lambda: False)
+    # In the full suite docker_svc is imported before this module-scoped mock is
+    # installed, so pin the mock client explicitly. Otherwise the start/stop/restart
+    # routes reach the real daemon and 500 when the `strata` container is absent.
+    import services.docker_svc as docker_svc
+    monkeypatch.setattr(docker_svc, "_docker_client", mock_docker)
     from app.main import app
     client = TestClient(app)
     resp_models = client.get("/models-strata")

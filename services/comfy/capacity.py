@@ -109,6 +109,11 @@ async def get_capacity_report(
             currently free resources count.
         required_ram_gb / required_vram_gb: override the job footprint (used by
             the manual-start path, which only boots the idle container).
+
+    When the ComfyUI container is already running, a new job reuses the model
+    set it has resident, so the full job footprint is not required again. The
+    RAM/VRAM projection is skipped in that case (a small free-RAM floor is
+    still enforced); the Strata and telemetry blockers always apply.
     """
     req_ram_gb = (
         COMFY_REQUIRED_RAM_GB if required_ram_gb is None else float(required_ram_gb)
@@ -132,6 +137,7 @@ async def get_capacity_report(
 
     llama_model = await _get_loaded_model()
     strata_model = await _get_loaded_strata_model()
+    comfy_running = docker_svc.is_comfyui_running()
 
     blockers: list[dict] = []
 
@@ -178,26 +184,41 @@ async def get_capacity_report(
         projected_vram_free_gb = max(vram_free_gb, FREE_VRAM_AFTER_UNLOAD_GB)
 
     ram_needed_gb = round(req_ram_gb + SYSTEM_RESERVE_RAM_GB, 1)
-    if projected_ram_free_gb + 1e-6 < ram_needed_gb:
-        blockers.append({
-            "code": "insufficient_ram",
-            "message": (
-                f"Not enough host RAM: {projected_ram_free_gb:.1f} GB would be free "
-                f"after unloading the LLM, but a ComfyUI job needs "
-                f"{ram_needed_gb:.1f} GB ({req_ram_gb:.0f} GB job + "
-                f"{SYSTEM_RESERVE_RAM_GB:.0f} GB reserve)."
-            ),
-        })
+    if comfy_running:
+        # ComfyUI is already up and holds its model set. A follow-up job reuses
+        # that resident footprint instead of allocating a second copy, so the
+        # full job requirement would be double-counted. Keep a small floor so
+        # we never submit into an already-thrashing host.
+        if ram_free_gb + 1e-6 < SYSTEM_RESERVE_RAM_GB:
+            blockers.append({
+                "code": "insufficient_free_ram",
+                "message": (
+                    f"Not enough free host RAM even for ComfyUI's reserve: "
+                    f"{ram_free_gb:.1f} GB free, need {SYSTEM_RESERVE_RAM_GB:.0f} GB "
+                    "while the container is already running."
+                ),
+            })
+    else:
+        if projected_ram_free_gb + 1e-6 < ram_needed_gb:
+            blockers.append({
+                "code": "insufficient_ram",
+                "message": (
+                    f"Not enough host RAM: {projected_ram_free_gb:.1f} GB would be free "
+                    f"after unloading the LLM, but a ComfyUI job needs "
+                    f"{ram_needed_gb:.1f} GB ({req_ram_gb:.0f} GB job + "
+                    f"{SYSTEM_RESERVE_RAM_GB:.0f} GB reserve)."
+                ),
+            })
 
-    if projected_vram_free_gb + 1e-6 < req_vram_gb:
-        blockers.append({
-            "code": "insufficient_vram",
-            "message": (
-                f"Not enough VRAM: {projected_vram_free_gb:.1f} GB would be free on "
-                f"the Tesla P100, but a ComfyUI job needs "
-                f"{req_vram_gb:.1f} GB."
-            ),
-        })
+        if projected_vram_free_gb + 1e-6 < req_vram_gb:
+            blockers.append({
+                "code": "insufficient_vram",
+                "message": (
+                    f"Not enough VRAM: {projected_vram_free_gb:.1f} GB would be free on "
+                    f"the Tesla P100, but a ComfyUI job needs "
+                    f"{req_vram_gb:.1f} GB."
+                ),
+            })
 
     blocked = bool(blockers) and ENFORCE
     reason = ""
@@ -234,6 +255,7 @@ async def get_capacity_report(
             "llama_server": llama_model,
             "strata": strata_model,
         },
+        "comfyui_running": comfy_running,
         "allow_unload": allow_unload,
         "checked_at": datetime.datetime.now(
             datetime.timezone.utc

@@ -20,12 +20,15 @@ def _report(
     strata: str | None = None,
     allow_unload: bool = True,
     age: float = 1.0,
+    comfy_running: bool = False,
 ) -> dict:
     async def _run() -> dict:
         with patch(
             "services.docker_svc.get_system_stats", return_value=_stats(ram, vram)
         ), patch(
             "services.docker_svc.last_mqtt_update_time", time.time() - age
+        ), patch(
+            "services.docker_svc.is_comfyui_running", return_value=comfy_running
         ), patch(
             "services.chat_svc._get_loaded_model", AsyncMock(return_value=llama)
         ), patch(
@@ -70,6 +73,28 @@ def test_insufficient_vram_blocks():
     assert "insufficient_vram" in _codes(report)
 
 
+def test_running_comfyui_does_not_double_count_footprint():
+    # ComfyUI holds its models: 85% RAM / 90% VRAM used is the resident set, not
+    # a reason to refuse the next job. This is the live follow-up case.
+    report = _report(85.0, 90.0, comfy_running=True)
+    assert report["blocked"] is False
+    assert report["comfyui_running"] is True
+    assert report["blockers"] == []
+
+
+def test_running_comfyui_still_needs_the_ram_reserve():
+    # 99.5% of 32 GB = ~0.16 GB free, below the 2 GB reserve floor.
+    report = _report(99.5, 50.0, comfy_running=True)
+    assert report["blocked"] is True
+    assert "insufficient_free_ram" in _codes(report)
+
+
+def test_running_comfyui_does_not_hide_strata():
+    report = _report(85.0, 90.0, strata="qwen4-35b-a3b-compact", comfy_running=True)
+    assert report["blocked"] is True
+    assert "strata_loaded" in _codes(report)
+
+
 def test_llama_model_is_reclaimable():
     # 16 GB free + 8 GB reclaimable = 24 GB, exactly the gate.
     report = _report(50.0, 85.0, llama="qwen3-14b")
@@ -95,6 +120,8 @@ def test_manual_start_uses_small_idle_footprint():
                 return_value=_stats(30.0, 50.0),
             ), patch(
                 "services.docker_svc.last_mqtt_update_time", time.time()
+            ), patch(
+                "services.docker_svc.is_comfyui_running", return_value=False
             ), patch(
                 "services.chat_svc._get_loaded_model",
                 AsyncMock(return_value="qwen3-14b"),
@@ -139,6 +166,8 @@ def test_ensure_capacity_raises_with_report():
             "services.docker_svc.get_system_stats", return_value=_stats(75.0, 85.0)
         ), patch(
             "services.docker_svc.last_mqtt_update_time", time.time()
+        ), patch(
+            "services.docker_svc.is_comfyui_running", return_value=False
         ), patch(
             "services.chat_svc._get_loaded_model", AsyncMock(return_value=None)
         ), patch(
