@@ -2,9 +2,10 @@
 """Collect ComfyUI performance data for a before/after config comparison.
 
 The point is to run this once with the current ComfyUI compose settings, apply
-the memory limits from ~/TODO.md item (a), and run it again with the same
-arguments. The JSON files are directly comparable: same prompt, seed,
-resolution, workflow order and measurement points.
+the memory hardening in ~/dev/comfyui-container/docker-compose.yml (the 27g
+host fuse), and run it again with the same arguments. The JSON files are
+directly comparable: same prompt, seed, resolution, workflow order and
+measurement points.
 
 It drives llm-mobile's queue API (the production path) and samples, while the
 job runs:
