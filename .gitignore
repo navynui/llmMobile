@@ -32,3 +32,6 @@ __pycache__
 *.db
 *.db-shm
 *.db-wal
+
+# Generated ComfyUI before/after perf runs (local data, not source)
+benchmark_results/
