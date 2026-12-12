@@ -69,6 +69,20 @@ def _llm_server_by_name(name: str) -> dict | None:
             return entry
     return None
 
+def is_comfyui_running() -> bool:
+    """True when the ComfyUI container is up (generating or inside its idle window).
+
+    ComfyUI keeps its models cached while idle, so the Strata guard treats a
+    merely-running container as unsafe to load alongside.
+    """
+    if not _docker_client:
+        return False
+    try:
+        return _docker_client.containers.get("comfyui").status == "running"
+    except Exception:
+        return False
+
+
 def _container_info(name: str) -> dict:
     if not _docker_client:
         return {"status": "error", "image": None, "uptime": None}
@@ -199,8 +213,15 @@ def start_llm_server(name: str):
             raise HTTPException(status_code=500, detail="Docker client not initialized.")
         try:
             c = _docker_client.containers.get(entry["container"])
+            if c.status != "running":
+                # Starting a stopped Strata container loads the model on boot.
+                from services.strata_guard import guard_strata_load
+
+                guard_strata_load("start")
             c.start()
             return {"detail": f"Started {entry['container']}"}
+        except HTTPException:
+            raise
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
     return _start_llm_service(entry["name"], entry["container"])
@@ -228,9 +249,16 @@ def restart_llm_server(name: str):
         if not _docker_client:
             raise HTTPException(status_code=500, detail="Docker client not initialized.")
         try:
+            # A restart unloads and reloads the weights, so it needs the same
+            # guard as an explicit load even when the container is already up.
+            from services.strata_guard import guard_strata_load
+
+            guard_strata_load("restart")
             c = _docker_client.containers.get(entry["container"])
             c.restart(timeout=STRATA_STOP_TIMEOUT)
             return {"detail": f"Restarted {entry['container']}"}
+        except HTTPException:
+            raise
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
     stop_result = _stop_llm_container(entry["container"])

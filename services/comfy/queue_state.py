@@ -56,6 +56,21 @@ def set_queue_running(value: bool):
     _queue_running = value
 
 
+def is_generation_active() -> bool:
+    """True when the worker is running or the queue has pending/running work.
+
+    Used by the Strata guard: while a ComfyUI job is in flight the host must not
+    also load Strata's model weights. Keep this lock-free view cheap — callers
+    run it on every chat/load request.
+    """
+    if _queue_running:
+        return True
+    with _queue_lock:
+        return any(
+            item.get("status") in ("queued", "running") for item in _gen_queue
+        )
+
+
 def get_queue_sse_subscribers():
     return _queue_sse_subscribers
 

@@ -376,6 +376,15 @@ The statistical aggregation engine in `services/benchmark/aggregation.py` must n
 * `force_generate` does **not** bypass the gate. The operator override is `COMFY_CAPACITY_ENFORCE=0`.
 * New callers should read `GET /api/comfyui/capacity` first and surface `reason`/`blockers`; MCP `generate_image` already does and returns `status="blocked"`.
 
+### 17. Strata Loads Are Refused While ComfyUI Is Up
+
+`services/strata_guard.py` is the reverse of rule 16. Strata's chat handler calls the engine's `ensure_loaded()`, so forwarding a chat to an unloaded engine loads ~20 GB of PLE + ~14 GB of VRAM.
+
+* Enforce the guard on every path that can load Strata: `proxy_chat_strata`, the tool loop in `services/tools/chat.py`, `/api/llm-strata/models/load`, and container start/restart in `services/docker_svc.py`. When adding a new Strata load path, call `guard_strata_load()` (sync) or `guard_strata_chat()` (async).
+* Block when `is_generation_active()` (worker running or a `queued`/`running` item) **or** the ComfyUI container is up. Do not weaken this to "only while a job runs": ComfyUI keeps its models cached during its 10-minute idle window.
+* A chat is allowed when `_get_loaded_strata_model()` returns a model — the weights are already resident and a turn adds no footprint. Do not call `ensure_loaded()` to check.
+* The guard returns HTTP 409 with an actionable message. `STRATA_BLOCK_DURING_GENERATION=0` is the operator kill switch; do not use it to make a test pass.
+
 ---
 
 ## 💾 Path Configuration Guide

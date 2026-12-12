@@ -107,6 +107,12 @@ async def _stream_final_response(
 
 async def chat_with_tools(request: Request, server_url: str) -> StreamingResponse:
     """Handle a chat request that may include tool definitions."""
+    if is_strata_url(server_url):
+        # The tool path calls Strata directly, so it needs the same guard as
+        # proxy_chat_strata: a chat to an unloaded engine loads its weights.
+        from services.strata_guard import guard_strata_chat
+
+        await guard_strata_chat()
     from services.llm_lifecycle import touch_activity, _server_key_from_url
     touch_activity(_server_key_from_url(server_url))
     body = await request.body()

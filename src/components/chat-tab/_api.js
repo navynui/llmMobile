@@ -105,8 +105,15 @@ export async function selectModel(ctx, filename) {
     });
 
     if (!res.ok) {
-      const err = await res.text();
-      console.error('Failed to load model:', err);
+      let detail = '';
+      try {
+        const data = await res.json();
+        detail = data.detail || JSON.stringify(data);
+      } catch (e) {
+        detail = await res.text();
+      }
+      console.error('Failed to load model:', detail);
+      alert('Failed to load model: ' + detail);
       return;
     }
 
@@ -158,7 +165,14 @@ export async function reloadModel(ctx) {
       sessionStorage.removeItem('previous_model_name');
       await checkVisionSupport(ctx);
     } else {
-      alert("Failed to reload model: " + (await res.text()));
+      let detail = '';
+      try {
+        const data = await res.json();
+        detail = data.detail || JSON.stringify(data);
+      } catch (e) {
+        detail = await res.text();
+      }
+      alert("Failed to reload model: " + detail);
     }
   } catch (e) {
     alert("Error reloading model: " + e.message);
@@ -385,7 +399,12 @@ export async function sendMessage(ctx) {
     });
 
     if (!response.ok) {
-      throw new Error('API server returned error code ' + response.status);
+      let detail = 'API server returned error code ' + response.status;
+      try {
+        const data = await response.json();
+        if (data && data.detail) detail = data.detail;
+      } catch (e) { /* not JSON — keep the generic message */ }
+      throw new Error(detail);
     }
 
     const reader = response.body.getReader();

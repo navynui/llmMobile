@@ -58,9 +58,9 @@ def _queue_is_active() -> bool:
     does not raise the peak memory footprint — so the capacity gate is skipped
     in that case. The queue worker re-checks capacity before it starts anyway.
     """
-    if is_queue_running():
-        return True
-    return any(i.get("status") in ("queued", "running") for i in get_gen_queue())
+    from .queue_state import is_generation_active
+
+    return is_generation_active()
 
 
 async def _reject_if_no_capacity() -> None:

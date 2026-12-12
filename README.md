@@ -48,6 +48,7 @@ graph TD
 * **Batch Generation:** Trigger single or multiple image generation requests.
 * **On-Demand Lifecycle:** ComfyUI auto-starts when you submit a generation and auto-stops after **10 minutes idle** (watchdog). A status chip on the Generator tab shows `off` / `starting` / `ready` with manual Start/Stop buttons (4s polling).
 * **Capacity Guard:** Every submit and start path first checks that the host can actually hold a ComfyUI job (RAM, P100 VRAM, and whether a blocking model such as Strata is loaded). When resources are insufficient the request is refused with a human-readable reason instead of starting ComfyUI and risking a host livelock. See `services/comfy/capacity.py` and `GET /api/comfyui/capacity`.
+* **Strata Load Guard (reverse direction):** While ComfyUI is generating — or merely up inside its 10-minute idle window — chat, load, and start requests for Strata return **HTTP 409** instead of pulling its ~20 GB PLE + ~14 GB VRAM into a busy host. An already-loaded Strata model can still answer chat turns. See `services/strata_guard.py`.
 * **Interactive Local Gallery:** Premium responsive layout with full-screen viewer (mobile lightbox), zoom capabilities, and generation metadata inspector.
 
 ### 4. 📊 Automated AI-as-a-Judge Benchmarking & Multi-Run Aggregation
@@ -107,6 +108,7 @@ llmMobile/
 │   ├── docker_svc.py             # Container lifecycle (llm-server/llm-server-mini + app containers: llm-mobile/comfyui/localnginx/kokoro-tts) & MQTT system stats (localnginx in /status)
 │   ├── model_svc.py              # Model loading, scanning, INI management (primary + mini)
 │   ├── chat_svc.py               # Streaming chat orchestration (primary + mini)
+│   ├── strata_guard.py           # Refuse Strata loads while ComfyUI is up/generating
 │   ├── sse_svc.py                # Server-Sent Event management
 │   ├── comfy/                    # ComfyUI image pipeline (sub-package)
 │   │   ├── __init__.py, client.py, workflow.py, comfyio.py
@@ -430,3 +432,10 @@ This repository implements the complete roadmap for the `llmMobile` project:
   - **Enforcement points:** `ensure_comfy_ready()` (queue worker + persisted-queue retry), `start_comfy()` (manual Generator chip and App Manager tile, `allow_unload=False` and a small idle-boot footprint), `submit_to_queue()` / `submit_edit_to_queue()` (HTTP 503 with the reason, skipped when a generation is already active because a follow-up only appends work), and the MCP `generate_image` tool (returns `{"status": "blocked", ...}` before queueing).
   - **Reporting:** `GET /api/comfyui/capacity` exposes the report; the same `reason`/`blockers` are surfaced to the UI and MCP callers. `force_generate` does **not** bypass the gate; the operator escape hatches are `COMFY_CAPACITY_ENFORCE=0` (report only) and `COMFY_BLOCK_WHEN_LOADED=""` (restore auto-unload of a loaded model).
   - `swap_vram_for_generation()` still unloads llama-server/Strata once a job is admitted. The guard deliberately treats a loaded `strata` as a hard blocker rather than relying on that unload, because the two workloads together do not fit on this host.
+
+### Strata Load Guard (Phase W)
+- **Phase W – Block Strata Loads While ComfyUI Holds the Host**: `services/strata_guard.py` is the mirror of the Phase V gate. Strata's chat path calls the engine's `ensure_loaded()`, so a chat to an unloaded Strata is a weight-load path.
+  - **Enforced on:** `proxy_chat_strata` and the tool loop (`services/tools/chat.py`), `/api/llm-strata/models/load` (`services/model_svc.py`), and Strata container start/restart (`services/docker_svc.py`).
+  - **Blocks when:** the ComfyUI queue worker is running or has a `queued`/`running` item (`is_generation_active()`), or the ComfyUI container is merely up — it keeps its models cached during the 10-minute idle window. An already-loaded Strata model is still allowed to chat, because that adds no footprint.
+  - **Response:** HTTP 409 with an actionable message (queue counts when generating; "stop ComfyUI or wait for auto-stop" when idle). The chat tab now surfaces `detail` instead of a generic error code.
+  - **Kill switch:** `STRATA_BLOCK_DURING_GENERATION=0`.

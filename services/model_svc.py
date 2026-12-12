@@ -528,6 +528,9 @@ async def proxy_llm_strata_models():
 async def proxy_llm_strata_load(req: ModelActionRequest):
     from utils.common import get_strata_url
     from services.llm_lifecycle import touch_activity
+    from services.strata_guard import guard_strata_load
+
+    guard_strata_load("load")
     touch_activity("strata")
     try:
         async with httpx.AsyncClient() as c:

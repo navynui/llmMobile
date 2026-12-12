@@ -116,6 +116,10 @@ async def _get_strata_default_model() -> Optional[str]:
 
 async def proxy_chat_strata(request: Request):
     from services.llm_lifecycle import touch_activity
+    from services.strata_guard import guard_strata_chat
+
+    # A chat to an unloaded Strata engine would load ~20 GB + ~14 GB VRAM.
+    await guard_strata_chat()
     touch_activity("strata")
     from utils.common import get_strata_url
     body = await request.body()
