@@ -21,6 +21,32 @@ def get_llm_server_url() -> str:
         return "http://localhost:8080"
 
 
+async def unload_judge_model(preset_id: str, judge_model_id: str) -> None:
+    """Unload the Judge model from the Primary server after grading completes.
+
+    Grading always runs on the Primary llama-server (get_llm_server_url above).
+    Cleanup used to rely entirely on the llm-mobile idle watchdog
+    (services/llm_lifecycle.py, LLM_IDLE_UNLOAD_SECONDS); with
+    LLM_IDLE_UNLOAD_ENABLED=0 the Judge stayed resident indefinitely. Callers
+    (benchmark runner, POST /api/benchmarks/judge) unload explicitly at the end
+    of every grading phase so VRAM/RAM is freed deterministically, regardless
+    of the watchdog's state. Never raises — failures are logged only.
+    """
+    from services.benchmark.logging import log_benchmark, log_benchmark_error
+    base_url = get_llm_server_url()
+    log_benchmark(f"Unloading Judge model '{judge_model_id}' after grading...")
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            resp = await c.post(f"{base_url}/models/unload", json={"model": preset_id})
+        if resp.status_code == 200:
+            log_benchmark(f"Judge model '{judge_model_id}' unloaded — VRAM/RAM freed.")
+        else:
+            log_benchmark_error(f"Judge unload returned {resp.status_code}: {resp.text[:200]}")
+    except Exception as e:
+        traceback.format_exc()
+        log_benchmark_error(f"Failed to unload Judge model '{judge_model_id}': {e}")
+
+
 def parse_judge_json(raw_text: str) -> dict:
     """Strip <think> blocks then extract first JSON object."""
     clean_text = re.sub(r'<think>.*?</think>', '', raw_text, flags=re.DOTALL)

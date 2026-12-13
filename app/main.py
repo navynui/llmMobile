@@ -31,6 +31,7 @@ from services.docker_svc import (
     unload_kokoro_models
 )
 from services.model_svc import (
+    _get_preset_id_for_model,
     list_models, delete_model, get_models_ini, save_models_ini,
     proxy_llm_models, proxy_llm_load, proxy_llm_unload,
     get_vision_capabilities, get_vision_capabilities_mini,
@@ -87,7 +88,7 @@ from services.benchmark.state import get_benchmark_progress
 from services.benchmark.reader import get_benchmarks, get_benchmark_details, get_benchmark_logs, get_benchmark_outputs
 from services.benchmark.api import run_benchmark as run_single_benchmark, run_benchmark_queue as run_queue_benchmark
 from services.benchmark.sweep import run_temperature_sweep as run_sweep_handler
-from services.judge.judge import judge_benchmark as svc_judge_benchmark
+from services.judge.judge import judge_benchmark as svc_judge_benchmark, unload_judge_model
 
 app = FastAPI(title="LLM Mobile Manager")
 
@@ -507,7 +508,19 @@ def route_get_benchmark_outputs():
 # ───────────────────────────────────────────────
 @app.post("/api/benchmarks/judge")
 async def route_judge_benchmark(req: JudgeRequest):
-    return await svc_judge_benchmark(req)
+    try:
+        return await svc_judge_benchmark(req)
+    finally:
+        # Deterministic cleanup — free the Judge's VRAM/RAM after grading,
+        # regardless of the idle-watchdog state (mirrors the benchmark runner).
+        if req.judge_model_id:
+            try:
+                preset = await _get_preset_id_for_model(req.judge_model_id)
+                await unload_judge_model(preset, req.judge_model_id)
+            except Exception as e:
+                from services.benchmark.logging import log_benchmark_error
+                traceback.format_exc()
+                log_benchmark_error(f"Failed to unload Judge after grading: {e}")
 
 @app.post("/api/benchmarks/aggregate")
 def route_aggregate_benchmark(model_id: str):

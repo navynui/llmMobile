@@ -163,7 +163,7 @@ async def run_benchmark_task(
     run_count: int = 1,
     temperature: float = 0.7
 ):
-    from services.judge import judge_benchmark, get_gold_key, get_llm_server_url
+    from services.judge import judge_benchmark, get_gold_key, get_llm_server_url, unload_judge_model
     from services.model_svc import _get_preset_id_for_model
 
     cfg = _get_server_config(server)
@@ -419,6 +419,18 @@ async def run_benchmark_task(
                 traceback.format_exc()
                 log_benchmark_error(f"Judge grading failed: {j_err}")
 
+            # Deterministic cleanup: unload the explicitly requested Judge so its
+            # VRAM/RAM is freed regardless of the idle-watchdog state. When no
+            # judge model was requested, the run graded with whatever model was
+            # already loaded — leave that one alone; the idle watchdog reclaims it.
+            if judge_model_id:
+                try:
+                    judge_preset = await _get_preset_id_for_model(judge_model_id)
+                    await unload_judge_model(judge_preset, judge_model_id)
+                except Exception as unload_err:
+                    traceback.format_exc()
+                    log_benchmark_error(f"Failed to unload Judge after grading: {unload_err}")
+
     except Exception as run_err:
         traceback.format_exc()
         log_benchmark_error(f"Model: {model_id}, Benchmark failed: {run_err}")
@@ -449,7 +461,7 @@ async def run_benchmark_queue_task(models: list, judge_model_id: str, server: st
                           temperature: float = 0.7):
     import json
     from services.judge import (
-        judge_benchmark, get_gold_key, get_llm_server_url
+        judge_benchmark, get_gold_key, get_llm_server_url, unload_judge_model
     )
     from utils.common import get_quantization_from_name
     from services.chat_svc import _get_loaded_model
@@ -843,22 +855,28 @@ async def run_benchmark_queue_task(models: list, judge_model_id: str, server: st
                 log_benchmark_error(f"Judge: Timeout loading model {judge_model_id}")
             else:
                 await asyncio.sleep(2)  # brief settling time after load
-                # Grade each collected result sequentially
-                for bm in benchmark_results:
-                    bm_mid = bm["model_id"]
-                    bm_rid = bm["run_id"]
-                    bm_disp = bm["display_name"]
-                    log_benchmark(f"Queue: Batch grading {bm_disp}...")
-                    _benchmark_progress["current_round"] = f"AI Judge Grading: {bm_disp}"
-                    try:
-                        req = JudgeRequest(run_id=bm_rid, judge_model_id=judge_model_id)
-                        await judge_benchmark(req)
-                        log_benchmark(f"Queue: Grading completed for {bm_disp}")
-                        broadcast_notification(f"✅ Graded: {bm_disp}")
-                    except Exception as judge_err:
-                        traceback.format_exc()
-                        log_benchmark_error(f"Judge: Grading failed for {bm_disp}: {judge_err}")
-                        broadcast_notification(f"⚠️ Grading failed for {bm_disp}")
+                try:
+                    # Grade each collected result sequentially
+                    for bm in benchmark_results:
+                        bm_mid = bm["model_id"]
+                        bm_rid = bm["run_id"]
+                        bm_disp = bm["display_name"]
+                        log_benchmark(f"Queue: Batch grading {bm_disp}...")
+                        _benchmark_progress["current_round"] = f"AI Judge Grading: {bm_disp}"
+                        try:
+                            req = JudgeRequest(run_id=bm_rid, judge_model_id=judge_model_id)
+                            await judge_benchmark(req)
+                            log_benchmark(f"Queue: Grading completed for {bm_disp}")
+                            broadcast_notification(f"✅ Graded: {bm_disp}")
+                        except Exception as judge_err:
+                            traceback.format_exc()
+                            log_benchmark_error(f"Judge: Grading failed for {bm_disp}: {judge_err}")
+                            broadcast_notification(f"⚠️ Grading failed for {bm_disp}")
+                finally:
+                    # Deterministic cleanup — free the Judge's VRAM/RAM even if
+                    # grading raised unexpectedly (previously relied solely on
+                    # the idle watchdog, which may be disabled).
+                    await unload_judge_model(preset_id, judge_model_id)
 
         log_benchmark("--- Automated Benchmark Queue Completed Successfully! ---")
         broadcast_notification(f"🏁 Benchmark queue completed successfully for {len(models)} models")
