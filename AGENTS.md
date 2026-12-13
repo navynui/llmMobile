@@ -100,7 +100,7 @@ The backend is a **thin FastAPI router** (`app/main.py`) that delegates all busi
   - `__init__.py` — re-export shim (public surface unchanged)
   - `logging.py` — `log_benchmark_progress`, `log_benchmark_error`, `log_benchmark`
   - `state.py` — progress/running/lock getters & setters
-  - `runner.py` — `run_benchmark_task`, `run_benchmark_queue_task` (retry + cooldown + execution mode filtering)
+  - `runner.py` — `run_benchmark_task`, `run_benchmark_queue_task` (retry + cooldown + execution mode filtering; explicit Judge unload after grading)
   - `reader.py` — `get_benchmarks`, `get_benchmark_details`, `get_benchmark_logs`, `get_benchmark_outputs`
   - `api.py` — `run_benchmark`, `run_benchmark_queue` (FastAPI entry points)
   - `aggregation.py` — `calculate_and_store_model_aggregates`, `classify_model`, `CATEGORY_LABELS` (Phase S)
@@ -125,7 +125,7 @@ The backend is a **thin FastAPI router** (`app/main.py`) that delegates all busi
 * **`services/judge/`** — AI-as-a-Judge scoring, rubric evaluation:
   - `__init__.py` — re-export shim
   - `gold.py` — `get_gold_key`, `get_gold_answers`, `load_raw_json`
-  - `judge.py` — `parse_judge_json` (resilient `<think>` tag stripping — G5), `query_judge_model`, `judge_benchmark`
+  - `judge.py` — `parse_judge_json` (resilient `<think>` tag stripping — G5), `query_judge_model`, `judge_benchmark`, `unload_judge_model` (deterministic post-grading VRAM/RAM cleanup, shared by the runner and `POST /api/benchmarks/judge`)
 
 **Single-file services (intentionally kept whole):**
 
@@ -137,7 +137,7 @@ The backend is a **thin FastAPI router** (`app/main.py`) that delegates all busi
   kept showing up as online. Fetched once per request; if the list cannot be read the rows fail
   closed to retired, the same direction as an empty INI.
 * **`docker_svc.py`**: Container lifecycle (start/stop/restart for both `llama-server` and `llama-server-mini` + App Manager containers `llm-mobile`/`comfyui`/`localnginx`/`kokoro-tts` via `_MANAGED_APP_CONTAINERS` + `get_status()` → `localnginx`), system stats via MQTT (Tesla P100 + GTX 1060), log retrieval, self-healing MQTT telemetry listener (reconnect + stale-data watchdog).
-* **`llm_lifecycle.py`**: LLM idle-unload watchdog — unloads the loaded model from each llama-server instance and Strata after `LLM_IDLE_UNLOAD_SECONDS` (default 600s) of no inference activity to free VRAM per GPU and system RAM (Strata resident experts); guarded against benchmarks and active ComfyUI generation. Mirrors the ComfyUI idle-watchdog pattern.
+* **`llm_lifecycle.py`**: LLM idle-unload watchdog — gated by `LLM_IDLE_UNLOAD_ENABLED` (default `1`), unloads the loaded model from each llama-server instance and Strata after `LLM_IDLE_UNLOAD_SECONDS` (default 600s) of no inference activity to free VRAM per GPU and system RAM (Strata resident experts); guarded against benchmarks and active ComfyUI generation. Mirrors the ComfyUI idle-watchdog pattern. Benchmark grading unloads its Judge explicitly (`services/judge/judge.py::unload_judge_model`), so this watchdog is the backstop for manually loaded models, not the only cleanup path.
 * **`model_svc.py`**: Model scanning, loading, INI management (`models.ini` + `modelg.ini`), weight deletion — supports both primary and mini servers.
 * **`chat_svc.py`**: Multi-round LLM prompt orchestration, streaming responses — supports primary (`/api/chat/completions`), mini (`/api/chat-mini/completions`), and strata (`/api/chat-strata/completions`) servers.
 

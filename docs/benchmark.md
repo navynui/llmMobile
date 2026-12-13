@@ -203,6 +203,7 @@ Triggers an automated benchmark on the currently active `llama-server` model.
   3. Executes the 5-round prompts, gathering metrics (TPS, durations).
   4. Saves raw output JSON to `/home/nui/workspace/llmTest/model_test_output/`.
   5. Auto-triggers the Judge endpoint upon completion.
+  6. After grading, explicitly unloads the requested judge model (`services/judge/judge.py::unload_judge_model`) so its VRAM/RAM is freed deterministically; the idle-unload watchdog remains only as a backstop.
 
 ### 2. `POST /api/benchmarks/judge`
 Grades a specific test run using a selected judge model.
@@ -215,6 +216,7 @@ Grades a specific test run using a selected judge model.
   4. Parses the JSON output using our robust parser.
   5. Inserts/Overwrites results in `round_scores` and logs hallucinations in `model_hallucinations`.
   6. Updates model status to `'completed'`.
+  7. Unloads the judge model from `llama-server` after grading. The explicit cleanup (`services/judge/judge.py::unload_judge_model`) is shared by all three grading entry points: the single-run benchmark task, the queue's batch-grading phase (via a `finally` block), and this endpoint. The llm-mobile idle watchdog (`LLM_IDLE_UNLOAD_ENABLED` default on, `LLM_IDLE_UNLOAD_SECONDS` default 600 s) stays as a backstop for manually loaded models.
 
 ### 3. `GET /api/benchmarks`
 Replaces the hardcoded list with a reactive SQLite query. It retrieves rankings and applies the **3 Strict Quality Filters** (unless the user toggles a parameter to inspect failed/filtered models).
