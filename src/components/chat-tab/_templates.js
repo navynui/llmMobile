@@ -87,6 +87,10 @@ export function renderChat(ctx) {
                             </div>
                           ` : ''}
                           ${response ? html`<div .innerHTML="${logic.formatMessage(ctx, response)}"></div>` : ''}
+                          ${m.done && response ? html`<div style="display:flex; gap:6px; margin-top:4px;">
+                            ${m.cached ? html`<span class="pill" style="font-size:0.6rem; padding:1px 8px;">⚡ Cached</span>` : ''}
+                            ${m.prompt && ctx.ragEnabled ? html`<button class="prompt-gen-btn" title="Regenerate (bypass Q&A cache)" @click="${() => { ctx.regeneratePrompt = m.prompt; ctx.bypassCache = true; logic.sendMessage(ctx); }}">↻</button>` : ''}
+                          </div>` : ''}
                           ${response && m.done ? logic.extractPrompts(response).map((p, i) => html`
                             <div class="prompt-row">
                               <span class="prompt-text-preview">${p.length > 80 ? p.slice(0, 77) + '...' : p}</span>

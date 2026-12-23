@@ -284,6 +284,7 @@ export async function sendMessage(ctx) {
 
   let text = (textarea ? textarea.value?.trim() : '') || '';
   let base64Image = null;
+  if (ctx.regeneratePrompt) { text = ctx.regeneratePrompt; ctx.regeneratePrompt = null; }
 
   // Hard fallback: on chat send, check if model needs reload
   const prevModel = sessionStorage.getItem('previous_model_name');
@@ -379,7 +380,7 @@ export async function sendMessage(ctx) {
     ...(base64Image ? { images: [base64Image] } : {})
   }];
   const assistantMessageIndex = ctx.messages.length;
-  ctx.messages = [...ctx.messages, { role: 'assistant', content: '', thinking: '', isThinking: true, done: false, toolCalls: [] }];
+  ctx.messages = [...ctx.messages, { role: 'assistant', content: '', thinking: '', isThinking: true, done: false, toolCalls: [], prompt: text }];
 
   // Build request body — include tool definitions if enabled
   const requestBody = {
@@ -390,6 +391,10 @@ export async function sendMessage(ctx) {
   if (ctx.ragEnabled) toolDefs.push(...RAG_TOOL_DEFINITIONS);
   if (toolDefs.length) {
     requestBody.tools = toolDefs;
+  }
+  if (ctx.ragEnabled && ctx.bypassCache) {
+    requestBody.bypass_cache = true;
+    ctx.bypassCache = false;
   }
 
   ctx.isGenerating = true;
@@ -486,6 +491,14 @@ export async function sendMessage(ctx) {
                 updated.splice(insertAt, 0, ...parsed.messages.map(m => ({ ...m, hidden: true })));
                 ctx.messages = updated;
               }
+              continue;
+            }
+
+            // ── Q&A cache hit marker ──
+            if (parsed.cached) {
+              const updated = [...ctx.messages];
+              updated[assistantMessageIndex] = { ...updated[assistantMessageIndex], cached: true };
+              ctx.messages = updated;
               continue;
             }
 

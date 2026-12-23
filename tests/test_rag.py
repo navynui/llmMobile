@@ -56,3 +56,12 @@ def test_blocks_all_invalid_falls_back():
     bad = '{"type":"blocks","blocks":[{"type":"data_table","columns":"nope"}]}'
     r = parse_ui_response(f"Answer:\n```ui\n{bad}\n```\ntail")
     assert r["mode"] == "markdown" and "tail" in r["text"]
+
+
+def test_qa_cache_roundtrip_and_invalidation(tmp_path, monkeypatch):
+    from services.rag import qa_cache
+    monkeypatch.setattr(qa_cache, "INDEX_PATH", str(tmp_path / "qa.db"))
+    qa_cache.store("What is X?", "markdown", "X is a widget.", None, [])
+    hit = qa_cache.lookup("what is X?")   # normalization: case/punct
+    assert hit and hit["response_body"] == "X is a widget."
+    assert qa_cache.lookup("what is X?", bypass=True) is None

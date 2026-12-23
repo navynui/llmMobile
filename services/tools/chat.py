@@ -176,6 +176,30 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
         messages = [{"role": "system", "content": RAG_SYSTEM_PROMPT}] + list(messages)
     stream = data.get("stream", True)
 
+    # ── Q&A cache (RAG turns only): exact/near match → replay saved answer ──
+    bypass_cache = bool(data.get("bypass_cache"))
+    if rag_active:
+        from services.rag import qa_cache
+        last_user = ""
+        for m in reversed(messages):
+            if m.get("role") == "user" and isinstance(m.get("content"), str):
+                last_user = m["content"]
+                break
+        hit = qa_cache.lookup(last_user, bypass=bypass_cache)
+        if hit and stream:
+            import time as _time
+            t0 = _time.monotonic()
+
+            async def _cached_stream():
+                yield ("data: " + json.dumps({"cached": True, "latency_ms": 0}) + "\n\n").encode()
+                body_text = hit["response_body"]
+                for i in range(0, len(body_text), 800):
+                    yield _sse_delta(body_text[i:i + 800], None)
+                yield _sse_delta("", "stop")
+                yield b"data: [DONE]\n\n"
+
+            return StreamingResponse(_cached_stream(), media_type="text/event-stream")
+
     # ── No tools → passthrough to regular streaming ───────────────────
     if not tools:
         body = json.dumps(data).encode()
@@ -231,12 +255,16 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                     # 2. Stream the final response in real-time (token by token)
                     #    This preserves reasoning_content and gives the user
                     #    immediate feedback instead of a single delayed blob.
+                    buf: list[str] = []
                     async for chunk in _stream_final_response(
                         messages,
                         server_url,
                         model=data.get("model", "default"),
                     ):
                         yield chunk
+                        _acc_sse(buf, chunk)
+                    if rag_active and last_user:
+                        _maybe_cache(last_user, "".join(buf), tool_history_msgs, messages)
                 else:
                     yield json.dumps(result).encode()
                 return
@@ -308,14 +336,55 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                         f"[Result of {name} — use it, do not call tools again]:\n"
                         f"{str(m.get('content', ''))[:2000]}"
                     )})
+            buf: list[str] = []
             async for chunk in _stream_final_response(
                 digest, server_url, model=data.get("model", "default"),
             ):
                 yield chunk
+                _acc_sse(buf, chunk)
+            if rag_active and last_user:
+                _maybe_cache(last_user, "".join(buf), tool_history_msgs, messages)
         else:
             yield _sse_error(f"Maximum tool call iterations ({max_iterations}) reached without completion.")
 
     return StreamingResponse(_orchestrate(), media_type="text/event-stream")
+
+
+# ── Q&A cache helpers ───────────────────────────────────────────────
+
+def _acc_sse(buf: list, chunk: bytes) -> None:
+    """Tee delta content from raw SSE chunks into buf (for Q&A caching)."""
+    for line in chunk.decode("utf-8", errors="replace").splitlines():
+        if not line.startswith("data: ") or line.endswith("[DONE]"):
+            continue
+        try:
+            obj = json.loads(line[6:])
+            delta = obj.get("choices", [{}])[0].get("delta", {})
+            c = delta.get("content")
+            if c:
+                buf.append(c)
+        except (json.JSONDecodeError, IndexError, AttributeError):
+            continue
+
+
+def _maybe_cache(query: str, text: str, tool_history: list, messages: list) -> None:
+    """Store a valid answer in the Q&A cache (never broken/fallback/error turns)."""
+    if not text.strip() or "[DONE]" in text:
+        return
+    try:
+        from services.rag import qa_cache, openui
+        mode = openui.parse_ui_response(text)["mode"]
+        tool_calls_json = json.dumps([
+            {"name": tc.get("function", {}).get("name"),
+             "args": tc.get("function", {}).get("arguments")}
+            for m in tool_history for tc in (m.get("tool_calls") or [])
+        ]) if tool_history else None
+        import re as _re
+        paths = sorted(set(_re.findall(r'"path":\s*"([^"]+\.md)"',
+                        " ".join(str(m.get("content", "")) for m in tool_history if m.get("role") == "tool"))))
+        qa_cache.store(query, mode, text, tool_calls_json, paths)
+    except Exception:
+        pass
 
 
 # ── SSE helpers ────────────────────────────────────────────────────────────
