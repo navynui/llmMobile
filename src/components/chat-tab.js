@@ -1,4 +1,5 @@
 import { LitElement } from 'lit';
+import '../components/openui-renderer.js';
 import { chatStyles } from './chat-tab/_styles.js';
 import * as logic from './chat-tab/_logic.js';
 import { renderChat } from './chat-tab/_templates.js';

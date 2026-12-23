@@ -39,3 +39,20 @@ def test_openui_fallback_strips_broken_block():
 def test_openui_plain_markdown_untouched():
     r = parse_ui_response("plain **markdown** answer")
     assert r["mode"] == "markdown" and r["text"] == "plain **markdown** answer"
+
+def test_blocks_payload_valid_and_partial():
+    good = ('{"type":"blocks","blocks":[{"type":"kpi_row","items":[{"label":"N","value":"5"}]},'
+            '{"type":"data_table","columns":[{"key":"a"}],"rows":[{"a":1}]}]}')
+    r = parse_ui_response(f"```ui\n{good}\n```")
+    assert r["mode"] == "openui" and len(r["payload"]["blocks"]) == 2
+
+def test_blocks_partial_degradation():
+    mixed = ('{"type":"blocks","blocks":[{"type":"kpi_row","items":[{"label":"N","value":"5"}]},'
+             '{"type":"data_table","columns":"broken"},{"type":"nonsense"}]}')
+    r = parse_ui_response(f"```ui\n{mixed}\n```")
+    assert r["mode"] == "openui" and len(r["payload"]["blocks"]) == 1
+
+def test_blocks_all_invalid_falls_back():
+    bad = '{"type":"blocks","blocks":[{"type":"data_table","columns":"nope"}]}'
+    r = parse_ui_response(f"Answer:\n```ui\n{bad}\n```\ntail")
+    assert r["mode"] == "markdown" and "tail" in r["text"]

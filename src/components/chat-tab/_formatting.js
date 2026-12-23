@@ -201,13 +201,26 @@ function esc(s) {
 function validateUiNode(node, depth = 0) {
   if (depth > 6) throw new Error('too deep');
   if (typeof node !== 'object' || node === null || Array.isArray(node)) throw new Error('node must be object');
+  if (Array.isArray(node.blocks) && typeof node.type !== 'string') node.type = 'blocks';
   if (typeof node.type !== 'string' || !node.type.trim()) throw new Error('missing type');
+  if (node.type === 'blocks' || Array.isArray(node.blocks)) {
+    node.type = 'blocks';
+    if (!Array.isArray(node.blocks)) throw new Error('bad blocks');
+    const known = ['kpi_row', 'data_table', 'comparison_card', 'tabs', 'bar_chart'];
+    node.blocks = node.blocks.filter(b => b && typeof b === 'object' && known.includes(b.type));
+    if (!node.blocks.length) throw new Error('no valid blocks');
+    return node;
+  }
   if (node.props !== undefined && (typeof node.props !== 'object' || node.props === null || Array.isArray(node.props))) throw new Error('bad props');
   if (node.children !== undefined && !Array.isArray(node.children)) throw new Error('bad children');
   return node;
 }
 
 function renderUiNode(node) {
+  if (node.type === 'blocks') {
+    // Reactive rich blocks (kpi_row, data_table, comparison_card, tabs, bar_chart)
+    return `<openui-renderer data-payload="${encodeURIComponent(JSON.stringify(node))}"></openui-renderer>`;
+  }
   const props = node.props || {};
   // table: props.columns (strings or {key,label}) + children rows with cells
   if (Array.isArray(props.columns) && Array.isArray(node.children)) {
@@ -258,11 +271,31 @@ export function formatMessage(ctx, text) {
     return id;
   }
 
-  // 0. OpenUI ```ui blocks — validate; render component or strip (fallback to Markdown)
-  const uiStart = htmlContent.indexOf('```ui');
+  // 0. OpenUI blocks — validate; render component or strip (Markdown fallback).
+  // Lenient extraction mirrors the backend: ```ui first, then ```json / bare
+  // fences whose body parses to a UI signature ({blocks:[...]} or component tree).
+  let uiStart = htmlContent.indexOf('```ui');
+  let fenceLen = 5;
+  if (uiStart === -1) {
+    const pos = { i: 0 };
+    while (pos.i < htmlContent.length) {
+      const s = htmlContent.indexOf('```', pos.i);
+      if (s === -1) break;
+      const e = htmlContent.indexOf('```', s + 3);
+      const raw = htmlContent.slice(s + 3, e === -1 ? undefined : e).replace(/^\s*[a-zA-Z0-9_-]*\n/, '');
+      pos.i = e === -1 ? htmlContent.length : e + 3;
+      let obj = null;
+      try { obj = JSON.parse(raw); } catch { continue; }
+      if (obj && typeof obj === 'object' && (Array.isArray(obj.blocks)
+        || (typeof obj.type === 'string' && (obj.props !== undefined || obj.children !== undefined)))) {
+        uiStart = s; fenceLen = 3;
+        break;
+      }
+    }
+  }
   if (uiStart !== -1) {
-    const uiEnd = htmlContent.indexOf('```', uiStart + 5);
-    const raw = uiEnd === -1 ? htmlContent.slice(uiStart + 5) : htmlContent.slice(uiStart + 5, uiEnd);
+    const uiEnd = htmlContent.indexOf('```', uiStart + fenceLen);
+    const raw = (uiEnd === -1 ? htmlContent.slice(uiStart + fenceLen) : htmlContent.slice(uiStart + fenceLen, uiEnd)).replace(/^\s*[a-zA-Z0-9_-]*\n/, '');
     let card = '';
     try {
       const node = validateUiNode(JSON.parse(raw));

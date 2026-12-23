@@ -83,6 +83,42 @@ def _validate_node(node, depth: int = 0):
     return out
 
 
+_BLOCK_CHECKS = {
+    "kpi_row": lambda b: isinstance(b.get("items"), list) and bool(b["items"])
+                      and all(isinstance(i, dict) for i in b["items"]),
+    "data_table": lambda b: isinstance(b.get("columns"), list) and isinstance(b.get("rows"), list),
+    "comparison_card": lambda b: isinstance(b.get("subjects"), list) and isinstance(b.get("metrics"), list),
+    "tabs": lambda b: isinstance(b.get("tabs"), list) and all(
+        isinstance(t, dict) and isinstance(t.get("blocks"), list) for t in b["tabs"]),
+    "bar_chart": lambda b: isinstance(b.get("items"), list) and bool(b["items"])
+                       and all(isinstance(i, dict) for i in b["items"]),
+}
+
+
+def _validate_blocks(obj) -> list:
+    """Per-block validation: keep valid blocks, silently drop malformed ones."""
+    if not isinstance(obj, dict) or obj.get("type") != "blocks":
+        raise ValueError("not a blocks payload")
+    blocks = obj.get("blocks")
+    if not isinstance(blocks, list):
+        raise ValueError("'blocks' must be a list")
+    kept = []
+    for b in blocks:
+        if not isinstance(b, dict):
+            continue
+        check = _BLOCK_CHECKS.get(b.get("type"))
+        if check is None:
+            continue  # unknown block type — drop
+        try:
+            if check(b):
+                kept.append(b)
+        except Exception:
+            continue
+    if not kept:
+        raise ValueError("no valid blocks")
+    return kept
+
+
 def parse_ui_response(text: str) -> dict:
     """Validate a response that may carry a ```ui block.
 
@@ -98,7 +134,12 @@ def parse_ui_response(text: str) -> dict:
     payload = None
     while raw is not None:
         try:
-            candidate = _validate_node(json.loads(raw))
+            obj = json.loads(raw)
+            if isinstance(obj, dict) and (obj.get("type") == "blocks" or isinstance(obj.get("blocks"), list)):
+                obj.setdefault("type", "blocks")
+                candidate = {"type": "blocks", "blocks": _validate_blocks(obj)}
+            else:
+                candidate = _validate_node(obj)
             payload = candidate  # last valid block wins
         except (json.JSONDecodeError, ValueError) as e:
             log.warning("OpenUI payload invalid (%s) — falling back to Markdown", e)
