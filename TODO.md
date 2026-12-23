@@ -1,46 +1,39 @@
-# TODO: Hybrid Agentic RAG + Adaptive OpenUI (Chat Tab)
+# TODO: RAG Speed Optimization & Q&A Cache
 
-Spec: `hybrid_agentic_rag_adaptive_openui_specification.md`. All decisions resolved — ready to implement.
-
-**Decisions:**
-- Target: llmMobile Chat tab, gated by an enable toggle next to the existing 🛠️ Tools toggle.
-- Databases (both mounted read-only): `llm_bench.db` (`/home/nui/llmaCPP/`) + CMMS fleet DB (`/home/nui/dev/cmms/fleet_prototype.db`, tables: ships/components/glin_factory_*/ilsit_*).
-- Compose edit + rebuild of `llm-mobile` approved.
+Spec: `rag_speed_optimization_q_a_cache_spec_for_llm_mobile.md`. Previous TODO (Hybrid Agentic RAG + OpenUI) completed and wiped — see git history.
 
 ---
 
-## Phase 1 — Config Layer ✅
-- [x] Env vars + fallbacks in `utils/common.py`: `OKF_BUNDLE_PATH`, `CMMS_DB_PATH`, `ENABLE_RAG=1`, `RAG_MAX_TOOL_ITERATIONS=3`, `RAG_DB_QUERY_TIMEOUT_SECONDS=5`, `RAG_DB_ROW_LIMIT=100`.
+## Phase 1 — Agent Inspection (read-only first) ✅
+- [x] Existing FTS5 index in `services/rag/okf.py` (char-chunking + mtime fingerprint) — upgraded, not from scratch.
+- [x] Read-only URIs for bench/CMMS confirmed; no WAL tuning yet (added).
+- [x] `sqlite-vec` NOT installed → FTS5-only + normalized-text hashing for phase 1.
+- [x] Cache points: check before tool loop, write after final text in `chat_with_tools`.
 
-## Phase 2 — OKF Retrieval (`services/rag/okf.py`) ✅
-- [x] SQLite FTS5 index over `**/*.md` (path, title, frontmatter `type`, heading, 1.5K-char chunks); lazy rebuild gated by fingerprint (mtime+count). 1274 files indexed in 0.8s.
-- [x] Tool: `search_okf_bundle(query, doc_type=None, limit=5)` → bm25-ranked snippets + relative paths for citations.
+## Phase 2 — SQLite Tuning (`db_config.py`) ✅
+- [x] `services/rag/db_config.py`: all PRAGMAs on every connection; verified `journal_mode=wal`.
+- [x] Separation: `open_read()` (ro URI when file exists) / `open_write()` under `writer_lock`.
 
-## Phase 3 — DB Lookup (`services/rag/db.py`) ✅
-- [x] Both DBs registered read-only (`file:...?mode=ro`, 5s timeout, LIMIT 100 cap): `bench` (llm_bench.db) + `cmms` (fleet_prototype.db, 21 tables).
-- [x] Tools: `list_db_tables(db)` (tables + row counts) and `run_readonly_sql(db, sql)` — single SELECT/WITH only; write/DDL/admin keywords blocked (verified).
+## Phase 3 — OKF Indexing & Retrieval ✅ (in `services/rag/okf.py`, new `/tmp/rag_index.sqlite`)
+- [x] Schema per spec: `okf_docs` (+doc_type/resource indexes) + content-synced FTS5 with delete/update triggers.
+- [x] Concept-level chunking: whole file as one chunk (rel_path UNIQUE); no fixed-token split.
+- [x] Incremental sync via sha256: first run 0.88s, second run 0.02s with 0 re-indexes; removals handled.
+- [x] Pre-filter `doc_type` before BM25 (resource column indexed for future use).
 
-## Phase 4 — Agentic RAG Loop ✅
-- [x] `RAG_TOOL_DEFINITIONS` + `RAG_SYSTEM_PROMPT` (format policy) in registry.py; dispatch for all 3 tools in executor.py.
-- [x] `chat_with_tools()`: strips RAG tools when `ENABLE_RAG=0`, injects policy system prompt when RAG active, caps iterations at `RAG_MAX_TOOL_ITERATIONS=3` for RAG turns. All 51 tests pass.
+## Phase 4 — Frequent Q&A Cache (`qa_cache.py`) ⬜
+- [ ] Schema per spec: query_norm UNIQUE, format, response_body, tool_calls_json, source_paths, okf_snapshot, hit_count/last_hit_at + `qa_cache_fts`.
+- [ ] Normalization: lowercase, collapse whitespace, strip trailing punctuation.
+- [ ] Lookup tiers: exact → near-match (BM25 / vec ≥ 0.92 or key-term overlap).
+- [ ] Invalidation: okf_snapshot vs current file_hash; TTL bypass for live DB queries.
+- [ ] Write policy: only cache validated OpenUI / non-empty tool results / non-sensitive queries.
 
-## Phase 5 — Output Adapter (`services/rag/openui.py`) ✅
-- [x] Recursive node validator (type/props/children, depth-capped); broken JSON, bad schema, unterminated fence → log + strip + Markdown fallback. Covered by `tests/test_rag.py` (57 tests total).
+## Phase 5 — FastAPI & Lit Integration ⬜
+- [ ] Pipeline: cache check before LLM (respect `bypass_cache`); hit → increment hit_count async, return saved payload + `cached:true, latency_ms`; miss → RAG → validate → background cache write.
+- [ ] Frontend: `Cached • 12ms` badge next to format badge; per-bubble Regenerate/Bypass button re-sends with `bypass_cache: true` and overwrites entry.
 
-## Phase 6 — Frontend (Lit) ✅
-- [x] 📚 RAG toggle next to 🛠️ Tools (same pattern, default OFF); `ragEnabled` reactive prop; tool defs mirrored in `_tools.js`; union attached per-toggle in `_api.js`; new tool icons in the tool-calls bar.
-- [x] `_formatting.js`: ```ui blocks validated/rendered as component cards (tables + kv props), broken ones stripped silently; `[OKF: …]` / `[DB: …]` citation chips. `npm run build` passes.
-
-## Phase 7 — Compose & Deploy ✅
-- [x] Mounts added (`/data/okf:ro`, `/data/cmms:ro`), cache bumped v15→v16, image rebuilt, container redeployed. Verified: mounts resolve in-container, served bundle hash matches build.
-
-## Phase 8 — Verification (spec §5.4) ✅
-- [x] T1 OKF-only → Markdown + bundle citations (Strata e2e). T2 CMMS list → SQL tools fire, converged answer. T3 Hybrid → both sources cited `[DB: models, test_runs]`. T4 Malformed OpenUI → Markdown fallback (unit tests).
-- Tuning done during verification: `RAG_MAX_TOOL_ITERATIONS` 3→5; iteration exhaustion now streams a final answer from gathered tool results (with "tools finished" hint) instead of erroring.
-
-## Phase 9 (post-deploy addendum) ✅
-- [x] `read_okf_file(path)` tool: full-document reads (60K-char cap, traversal-safe), exempt from the 4096 truncation; iteration cap 7; exhaustion streams a plain-text digest so no tool syntax leaks. E2E: model summarized readme.md from body text.
-- [x] Template renders only user/assistant messages (raw tool JSON no longer leaks into chat).
-
----
-*Previous TODO (Strata benchmark support) completed and wiped — see git history.*
+## Phase 6 — Verification ⬜
+- [ ] Indexer: second run skips unchanged files (file_hash).
+- [ ] PRAGMAs: `journal_mode` = wal; no `database is locked` under concurrency.
+- [ ] Cache hit: same question twice → 2nd < 50ms, identical render, hit_count++, Cached badge.
+- [ ] Invalidation: edit referenced .md → stale entry invalidated, regenerated.
+- [ ] Bypass: Regenerate forces fresh LLM call + cache overwrite.

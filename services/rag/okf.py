@@ -1,15 +1,18 @@
-"""Hybrid Agentic RAG — OKF bundle retrieval (Phase 2).
+"""Hybrid Agentic RAG — OKF bundle retrieval (speed-optimized index).
 
-Maintains a lightweight SQLite FTS5 index over the OKF knowledge bundle
-(`OKF_BUNDLE_PATH/**/*.md`: YAML frontmatter + Markdown chunks). The index is
-rebuilt lazily on first use and only when the bundle fingerprint changes
-(newest file mtime + file count), so container restarts keep it fresh without
-costing anything on steady state.
+Incremental SQLite FTS5 index over the OKF knowledge bundle, per the
+RAG-speed spec: `okf_docs` carries YAML frontmatter metadata (doc_type/title/
+tags/resource) for pre-filtering; `okf_fts` is an external-content FTS5 table
+(porter unicode61). Unchanged files are skipped via per-file SHA-256, so only
+modified/added/removed files are re-indexed. WAL + RAM PRAGMAs on every
+connection (services/rag/db_config.py).
 
-Public surface:
-  ensure_okf_index()              -> build/refresh the FTS5 index (idempotent)
-  search_okf_bundle(query, ...)   -> tool used by the agentic loop
+Public surface (unchanged):
+  ensure_okf_index()              -> incremental sync (idempotent)
+  search_okf_bundle(query, ...)   -> BM25 search with metadata pre-filter
+  read_okf_file(path)             -> full-document read (traversal-safe)
 """
+import hashlib
 import os
 import re
 import sqlite3
@@ -18,13 +21,14 @@ import time
 
 import yaml
 
+from services.rag import db_config
 from utils.common import OKF_BUNDLE_PATH
 
-INDEX_PATH = os.environ.get("RAG_OKF_INDEX_PATH", "/tmp/rag_okf_index.db")
-CHUNK_CHARS = 1500
+INDEX_PATH = os.environ.get("RAG_OKF_INDEX_PATH", "/tmp/rag_index.sqlite")
+SCHEMA_VERSION = "2"
 
 _lock = threading.Lock()
-_built_for: str | None = None
+_synced_for: str | None = None
 
 
 def _frontmatter(raw: str) -> tuple[dict, str]:
@@ -43,49 +47,64 @@ def _frontmatter(raw: str) -> tuple[dict, str]:
     return meta, raw[end + 4:]
 
 
-def _chunks(body: str) -> list[tuple[str, str]]:
-    """Split markdown body into (heading, chunk) pieces of <= CHUNK_CHARS."""
-    out: list[tuple[str, str]] = []
-    heading = ""
-    buf: list[str] = []
-    size = 0
-    for line in body.splitlines():
-        m = re.match(r"^(#{1,3})\s+(.*)", line)
-        if m:
-            if buf and size > CHUNK_CHARS * 0.4:
-                out.append((heading, "\n".join(buf).strip()))
-                buf, size = [], 0
-            heading = m.group(2).strip()
-        buf.append(line)
-        size += len(line) + 1
-    if buf:
-        text = "\n".join(buf).strip()
-        if text:
-            out.append((heading, text))
-    return [(h, c[:CHUNK_CHARS]) for h, c in out if c.strip()]
+def _section_chunks(body: str) -> str:
+    """Concept-level chunking: keep the whole file as one self-contained chunk
+    (top-level `##` sections stay intact; no fixed-token splitting)."""
+    return body.strip()
 
 
-def _fingerprint() -> str:
-    newest = 0.0
-    count = 0
-    for root, _dirs, files in os.walk(OKF_BUNDLE_PATH):
-        for f in files:
-            if f.endswith(".md"):
-                count += 1
-                try:
-                    newest = max(newest, os.path.getmtime(os.path.join(root, f)))
-                except OSError:
-                    pass
-    return f"{count}:{newest:.0f}"
+def _ensure_schema(conn: sqlite3.Connection) -> bool:
+    """Create tables if missing. Returns True when a full rebuild is required."""
+    ver = None
+    try:
+        row = conn.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone()
+        ver = row[0] if row else None
+    except sqlite3.Error:
+        pass
+    if ver != SCHEMA_VERSION:
+        for t in ("okf_docs", "okf_fts", "meta"):
+            try:
+                conn.execute(f"DROP TABLE {t}")
+            except sqlite3.Error:
+                pass
+        conn.executescript("""
+            CREATE TABLE okf_docs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rel_path TEXT UNIQUE NOT NULL,
+                file_hash TEXT NOT NULL,
+                doc_type TEXT, title TEXT, tags TEXT, resource TEXT,
+                body TEXT NOT NULL,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX idx_okf_type ON okf_docs(doc_type);
+            CREATE INDEX idx_okf_resource ON okf_docs(resource);
+            CREATE VIRTUAL TABLE okf_fts USING fts5(
+                title, tags, body, content='okf_docs', content_rowid='id',
+                tokenize='porter unicode61');
+            CREATE TRIGGER okf_docs_ai AFTER INSERT ON okf_docs BEGIN
+                INSERT INTO okf_fts(rowid, title, tags, body)
+                VALUES (new.id, new.title, new.tags, new.body);
+            END;
+            CREATE TRIGGER okf_docs_ad AFTER DELETE ON okf_docs BEGIN
+                INSERT INTO okf_fts(okf_fts, rowid, title, tags, body)
+                VALUES ('delete', old.id, old.title, old.tags, old.body);
+            END;
+            CREATE TRIGGER okf_docs_au AFTER UPDATE ON okf_docs BEGIN
+                INSERT INTO okf_fts(okf_fts, rowid, title, tags, body)
+                VALUES ('delete', old.id, old.title, old.tags, old.body);
+                INSERT INTO okf_fts(rowid, title, tags, body)
+                VALUES (new.id, new.title, new.tags, new.body);
+            END;
+            CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
+        """)
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
+        conn.commit()
+        return True
+    return False
 
 
-def _build() -> None:
-    tmp = INDEX_PATH + ".building"
-    if os.path.exists(tmp):
-        os.remove(tmp)
-    conn = sqlite3.connect(tmp)
-    conn.execute("CREATE VIRTUAL TABLE okf USING fts5(path, title, type, heading, chunk, tokenize='porter unicode61')")
-    rows = []
+def _walk_files() -> list[tuple[str, str]]:
+    out = []
     for root, _dirs, files in os.walk(OKF_BUNDLE_PATH):
         for f in sorted(files):
             if not f.endswith(".md"):
@@ -93,41 +112,58 @@ def _build() -> None:
             full = os.path.join(root, f)
             rel = os.path.relpath(full, OKF_BUNDLE_PATH)
             try:
-                with open(full, encoding="utf-8", errors="replace") as fh:
-                    raw = fh.read()
+                with open(full, "rb") as fh:
+                    h = hashlib.sha256(fh.read()).hexdigest()
             except OSError:
                 continue
-            meta, body = _frontmatter(raw)
-            title = str(meta.get("title") or f[:-3])
-            doc_type = str(meta.get("type") or "")
-            for heading, chunk in _chunks(body):
-                rows.append((rel, title, doc_type, heading, chunk))
-    conn.executemany("INSERT INTO okf VALUES (?,?,?,?,?)", rows)
-    conn.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT)")
-    conn.execute("INSERT INTO meta VALUES ('fingerprint', ?)", (_fingerprint(),))
-    conn.commit()
-    conn.close()
-    os.replace(tmp, INDEX_PATH)
+            out.append((rel, h))
+    return out
+
+
+def _sync(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Incremental sync. Returns (reindexed, removed)."""
+    existing = dict(conn.execute("SELECT rel_path, file_hash FROM okf_docs").fetchall())
+    seen = set()
+    reindexed = 0
+    for rel, h in _walk_files():
+        seen.add(rel)
+        if existing.get(rel) == h:
+            continue  # unchanged → skip
+        full = os.path.join(OKF_BUNDLE_PATH, rel)
+        try:
+            with open(full, encoding="utf-8", errors="replace") as fh:
+                raw = fh.read()
+        except OSError:
+            continue
+        meta, body = _frontmatter(raw)
+        tags = meta.get("tags")
+        if isinstance(tags, (list, tuple)):
+            tags = ",".join(str(t) for t in tags)
+        elif tags is None:
+            tags = ""
+        conn.execute(
+            "INSERT OR REPLACE INTO okf_docs (rel_path, file_hash, doc_type, title, tags, resource, body) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (rel, h, str(meta.get("type") or ""), str(meta.get("title") or rel),
+             str(tags), str(meta.get("resource") or ""), _section_chunks(body)),
+        )
+        reindexed += 1
+    removed = [p for p in existing if p not in seen]
+    if removed:
+        conn.executemany("DELETE FROM okf_docs WHERE rel_path = ?", [(p,) for p in removed])
+    return reindexed, len(removed)
 
 
 def ensure_okf_index() -> None:
-    global _built_for
     with _lock:
-        fp = _fingerprint()
-        if _built_for == fp and os.path.exists(INDEX_PATH):
-            return
-        if not os.path.exists(INDEX_PATH):
-            _build()
-        else:
-            conn = sqlite3.connect(INDEX_PATH)
+        with db_config.writer_lock:
+            conn = db_config.open_write(INDEX_PATH)
             try:
-                stored = conn.execute("SELECT v FROM meta WHERE k='fingerprint'").fetchone()[0]
-            except sqlite3.Error:
-                stored = None
-            conn.close()
-            if stored != fp:
-                _build()
-        _built_for = fp
+                _ensure_schema(conn)  # no-op when schema current
+                _sync(conn)           # sha256-gated: unchanged files skipped
+                conn.commit()
+            finally:
+                conn.close()
 
 
 _SAFE_WORD = re.compile(r"[A-Za-z0-9_]+")
@@ -141,30 +177,31 @@ def _fts_query(query: str) -> str:
 def search_okf_bundle(query: str, doc_type: str | None = None, limit: int = 5) -> dict:
     """Search the OKF bundle. Returns {results: [{path, title, type, heading, snippet}]}.
 
-    Snippets are FTS5-highlighted excerpts; `path` is relative to the bundle root and is used for
-    citations like `[OKF: benchmarks/foo.md]`.
+    Metadata pre-filter (`doc_type`, `resource`) is applied before BM25 scoring;
+    snippets are FTS5-highlighted excerpts; `path` feeds `[OKF: …]` citations.
     """
     ensure_okf_index()
     expr = _fts_query(query)
     if not expr:
         return {"results": [], "note": "empty query"}
     limit = max(1, min(int(limit or 5), 20))
-    conn = sqlite3.connect(INDEX_PATH)
+    conn = db_config.open_read(INDEX_PATH)
     try:
-        sql = ("SELECT path, title, type, heading, "
-               "snippet(okf, 1, '[', ']', '…', 24) AS snip, bm25(okf) "
-               "FROM okf WHERE okf MATCH ?")
+        sql = ("SELECT d.rel_path, d.title, d.doc_type, "
+               "snippet(okf_fts, 2, '[', ']', '…', 24) AS snip, bm25(okf_fts) "
+               "FROM okf_fts JOIN okf_docs d ON d.id = okf_fts.rowid "
+               "WHERE okf_fts MATCH ?")
         params: list = [expr]
         if doc_type:
-            sql += " AND lower(type) LIKE ?"
+            sql += " AND lower(d.doc_type) LIKE ?"
             params.append(f"%{doc_type.strip().lower()}%")
-        sql += " ORDER BY bm25(okf) LIMIT ?"
+        sql += " ORDER BY bm25(okf_fts) LIMIT ?"
         params.append(limit)
         rows = conn.execute(sql, params).fetchall()
     finally:
         conn.close()
     results = [
-        {"path": r[0], "title": r[1], "type": r[2], "heading": r[3], "snippet": r[4]}
+        {"path": r[0], "title": r[1], "type": r[2], "heading": "", "snippet": r[3]}
         for r in rows
     ]
     return {"results": results}
@@ -200,9 +237,15 @@ def read_okf_file(path: str, max_chars: int | None = None) -> dict:
 if __name__ == "__main__":  # quick manual check
     t0 = time.time()
     ensure_okf_index()
-    print(f"index built/verified in {time.time()-t0:.2f}s -> {INDEX_PATH}")
+    print(f"sync in {time.time()-t0:.2f}s -> {INDEX_PATH}")
+    t0 = time.time()
+    ensure_okf_index()
+    print(f"second sync (expect 0 re-index) in {time.time()-t0:.2f}s")
+    conn = db_config.open_read(INDEX_PATH)
+    print("journal_mode:", conn.execute("PRAGMA journal_mode").fetchone()[0],
+          "| docs:", conn.execute("SELECT count(*) FROM okf_docs").fetchone()[0])
     for q in ["benchmark Qwen", "vram strata", "idle watchdog"]:
         res = search_okf_bundle(q, limit=3)
         print(f"\nQ: {q}")
         for r in res["results"]:
-            print(f"  - {r['path']} [{r['type']}] {r['title']} :: {r['heading']}")
+            print(f"  - {r['path']} [{r['type']}] {r['title']}")
