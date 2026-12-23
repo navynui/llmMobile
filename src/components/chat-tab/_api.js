@@ -393,11 +393,17 @@ export async function sendMessage(ctx) {
   }
 
   ctx.isGenerating = true;
+  // Inactivity watchdog: abort if no SSE bytes for 120s (heartbeats keep
+  // healthy tool rounds alive; a true stall becomes a visible error).
+  const stallCtrl = new AbortController();
+  let stallTimer = setTimeout(() => stallCtrl.abort(), 120000);
+  const bumpStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => stallCtrl.abort(), 120000); };
   try {
     const response = await fetch(_api(ctx, 'chat_completions'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody)
+      body: JSON.stringify(requestBody),
+      signal: stallCtrl.signal
     });
 
     if (!response.ok) {
@@ -419,6 +425,7 @@ export async function sendMessage(ctx) {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      bumpStall();
 
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
@@ -527,15 +534,12 @@ export async function sendMessage(ctx) {
     updateAssistantMessage(ctx, assistantMessageIndex, assistantText, assistantReasoning, false, true);
 
   } catch (e) {
-    updateAssistantMessage(
-      ctx,
-      assistantMessageIndex,
-      `Error: Failed to fetch completion stream (${e.message}). Please ensure model is loaded.`,
-      '',
-      false,
-      true
-    );
+    const msg = e && e.name === 'AbortError'
+      ? 'Response stalled — no data for 120s. The request was cancelled; try again.'
+      : `Failed to fetch completion stream (${e.message}). Please ensure model is loaded.`;
+    updateAssistantMessage(ctx, assistantMessageIndex, `Error: ${msg}`, '', false, true);
   } finally {
+    clearTimeout(stallTimer);
     ctx.isGenerating = false;
     ctx.shadowRoot.querySelector('textarea')?.focus();
   }
