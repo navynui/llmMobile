@@ -9,6 +9,7 @@ Flow:
   6. Emit SSE events for tool calls so the frontend can show progress
 """
 
+import asyncio
 import json
 import traceback
 
@@ -194,11 +195,18 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
 
             # Non-streaming request for tool rounds
             try:
-                result = await _llama_chat_completion(
+                # Non-streaming tool rounds are silent; emit SSE comment
+                # heartbeats so idle connections (browser/proxy) survive long rounds.
+                _task = asyncio.create_task(_llama_chat_completion(
                     messages, tools, server_url,
                     model=data.get("model", "default"),
                     stream=False,
-                )
+                ))
+                while not _task.done():
+                    await asyncio.sleep(10)
+                    if not _task.done():
+                        yield b": ping\n\n"
+                result = await _task
             except Exception as e:
                 yield _sse_error(f"llama-server request failed: {e}")
                 return
