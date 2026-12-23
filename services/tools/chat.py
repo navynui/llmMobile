@@ -17,8 +17,8 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 
 from .executor import execute_tool_call
-from .registry import TOOL_DEFINITIONS
-from utils.common import get_strata_headers, is_strata_url
+from .registry import TOOL_DEFINITIONS, RAG_TOOL_DEFINITIONS, RAG_TOOL_NAMES, RAG_SYSTEM_PROMPT
+from utils.common import ENABLE_RAG, RAG_MAX_TOOL_ITERATIONS, get_strata_headers, is_strata_url
 
 MAX_TOOL_ITERATIONS = 10
 TRUNCATE_TOOL_RESULT_CHARS = 4096
@@ -77,13 +77,22 @@ async def _stream_final_response(
     server_url: str,
     *,
     model: str | None = None,
+    final_hint: bool = False,
 ):
     """Stream the final assistant response from llama-server (no tools).
 
     Yields raw SSE bytes exactly as received from llama-server, so the
     frontend receives real-time token-by-token output including
     reasoning_content if the model supports it.
+    With final_hint=True (iteration-exhaustion path), prepend a system note so
+    the model answers from gathered tool results instead of attempting new
+    tool calls that no longer exist.
     """
+    if final_hint:
+        messages = [{"role": "system", "content": (
+            "Tool use is finished for this turn. Answer directly from the tool "
+            "results already in the conversation; do not attempt new tool calls."
+        )}] + list(messages)
     body = {
         "messages": messages,
         "stream": True,
@@ -150,7 +159,20 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
     # Pull tools out so we don't pass them blindly on every iteration
     tools = data.pop("tools", None)
 
+    # RAG gating: strip RAG tools when the feature flag is off; detect active RAG use.
+    rag_active = False
+    if tools:
+        names = {t.get("function", {}).get("name") for t in tools}
+        rag_requested = bool(names & RAG_TOOL_NAMES)
+        if not ENABLE_RAG:
+            tools = [t for t in tools if t.get("function", {}).get("name") not in RAG_TOOL_NAMES]
+            rag_requested = False
+        if rag_requested and tools:
+            rag_active = True
+
     messages = data.get("messages", [])
+    if rag_active:
+        messages = [{"role": "system", "content": RAG_SYSTEM_PROMPT}] + list(messages)
     stream = data.get("stream", True)
 
     # ── No tools → passthrough to regular streaming ───────────────────
@@ -165,8 +187,9 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
     async def _orchestrate():
         nonlocal messages
         iteration = 0
+        max_iterations = RAG_MAX_TOOL_ITERATIONS if rag_active else MAX_TOOL_ITERATIONS
 
-        while iteration < MAX_TOOL_ITERATIONS:
+        while iteration < max_iterations:
             iteration += 1
 
             # Non-streaming request for tool rounds
@@ -241,8 +264,8 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                 # Execute
                 result_str = await execute_tool_call(tc)
 
-                # Truncate very large results
-                if len(result_str) > TRUNCATE_TOOL_RESULT_CHARS:
+                # Truncate very large results (read_okf_file is self-capped; keep it whole)
+                if func_name != "read_okf_file" and len(result_str) > TRUNCATE_TOOL_RESULT_CHARS:
                     truncated = result_str[:TRUNCATE_TOOL_RESULT_CHARS]
                     truncated += f'\n\n[Result truncated at {TRUNCATE_TOOL_RESULT_CHARS} characters]'
                     result_str = truncated
@@ -257,8 +280,32 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
             # ── End of tool result ────────────────────────────────────
             yield _sse_tool_result()
 
-        # Exhausted max iterations
-        yield _sse_error("Maximum tool call iterations reached without completion.")
+        # Exhausted max iterations: answer from the tool results gathered so far.
+        # Build a plain-text digest (no tool_calls/tool roles) so the model cannot
+        # imitate tool-call syntax in the final turn.
+        if stream:
+            orig_len = len(data.get("messages", []))
+            tool_history_msgs = messages[orig_len:]
+            if tool_history_msgs:
+                yield _sse_tool_history(tool_history_msgs)
+            name_by_id = {}
+            for m in tool_history_msgs:
+                for tc in m.get("tool_calls") or []:
+                    name_by_id[tc.get("id")] = tc.get("function", {}).get("name", "tool")
+            digest = list(data.get("messages", []))  # original user context only
+            for m in tool_history_msgs:
+                if m.get("role") == "tool":
+                    name = name_by_id.get(m.get("tool_call_id"), "tool")
+                    digest.append({"role": "user", "content": (
+                        f"[Result of {name} — use it, do not call tools again]:\n"
+                        f"{str(m.get('content', ''))[:2000]}"
+                    )})
+            async for chunk in _stream_final_response(
+                digest, server_url, model=data.get("model", "default"),
+            ):
+                yield chunk
+        else:
+            yield _sse_error(f"Maximum tool call iterations ({max_iterations}) reached without completion.")
 
     return StreamingResponse(_orchestrate(), media_type="text/event-stream")
 

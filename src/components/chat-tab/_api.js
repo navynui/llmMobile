@@ -1,5 +1,5 @@
 import { Confirm } from '../../components/_confirm.js';
-import { TOOL_DEFINITIONS } from './_tools.js';
+import { TOOL_DEFINITIONS, RAG_TOOL_DEFINITIONS } from './_tools.js';
 
 function _api(ctx, endpoint) {
   const apis = {
@@ -386,8 +386,10 @@ export async function sendMessage(ctx) {
     messages: apiMessages,
     stream: true
   };
-  if (ctx.toolsEnabled) {
-    requestBody.tools = TOOL_DEFINITIONS;
+  const toolDefs = ctx.toolsEnabled ? [...TOOL_DEFINITIONS] : [];
+  if (ctx.ragEnabled) toolDefs.push(...RAG_TOOL_DEFINITIONS);
+  if (toolDefs.length) {
+    requestBody.tools = toolDefs;
   }
 
   ctx.isGenerating = true;

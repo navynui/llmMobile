@@ -181,11 +181,40 @@ def _edit_file(path: str, old_string: str, new_string: str) -> str:
 
 # ── Public dispatch ────────────────────────────────────────────────────────
 
+# ── Hybrid Agentic RAG (Phase 4) ───────────────────────────────────────────
+
+async def _search_okf_bundle(query: str, doc_type=None, limit: int = 5) -> str:
+    from services.rag.okf import search_okf_bundle
+    return json.dumps(search_okf_bundle(query, doc_type=doc_type, limit=limit))
+
+
+async def _read_okf_file(path: str) -> str:
+    from services.rag.okf import read_okf_file
+    return json.dumps(read_okf_file(path))
+
+
+async def _list_db_tables(db: str) -> str:
+    from services.rag.db import list_db_tables
+    return json.dumps(list_db_tables(db))
+
+
+async def _run_readonly_sql(db: str, sql: str) -> str:
+    from services.rag.db import run_readonly_sql
+    try:
+        return json.dumps(run_readonly_sql(db, sql))
+    except ValueError as e:
+        return json.dumps({"status": "error", "error": str(e)})
+
+
 TOOL_DISPATCH = {
     "web_search": _web_search,
     "write_file": _write_file,
     "read_file": _read_file,
     "edit_file": _edit_file,
+    "search_okf_bundle": _search_okf_bundle,
+    "read_okf_file": _read_okf_file,
+    "list_db_tables": _list_db_tables,
+    "run_readonly_sql": _run_readonly_sql,
 }
 
 
@@ -217,6 +246,14 @@ async def execute_tool_call(tool_call: dict) -> str:
             return handler(args.get("path", ""))
         elif func_name == "edit_file":
             return handler(args.get("path", ""), args.get("old_string", ""), args.get("new_string", ""))
+        elif func_name == "search_okf_bundle":
+            return await handler(args.get("query", ""), args.get("doc_type"), args.get("limit", 5))
+        elif func_name == "read_okf_file":
+            return await handler(args.get("path", ""))
+        elif func_name == "list_db_tables":
+            return await handler(args.get("db", "bench"))
+        elif func_name == "run_readonly_sql":
+            return await handler(args.get("db", "bench"), args.get("sql", ""))
         else:
             return json.dumps({"status": "error", "error": f"Unhandled tool '{func_name}'"})
     except Exception:

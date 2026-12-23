@@ -192,6 +192,42 @@ export function parseMarkdownTable(ctx, rows) {
   return html;
 }
 
+// ── OpenUI rendering + validation (Phase 6, mirrors services/rag/openui.py) ──
+
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function validateUiNode(node, depth = 0) {
+  if (depth > 6) throw new Error('too deep');
+  if (typeof node !== 'object' || node === null || Array.isArray(node)) throw new Error('node must be object');
+  if (typeof node.type !== 'string' || !node.type.trim()) throw new Error('missing type');
+  if (node.props !== undefined && (typeof node.props !== 'object' || node.props === null || Array.isArray(node.props))) throw new Error('bad props');
+  if (node.children !== undefined && !Array.isArray(node.children)) throw new Error('bad children');
+  return node;
+}
+
+function renderUiNode(node) {
+  const props = node.props || {};
+  const rowsKey = ['rows', 'items', 'records', 'data'].find(k => Array.isArray(props[k]));
+  let body = '';
+  if (rowsKey && props[rowsKey].length && typeof props[rowsKey][0] === 'object') {
+    const cols = Object.keys(props[rowsKey][0]);
+    body += `<table style="border-collapse: collapse; font-size: 0.8rem; width: 100%;">` +
+      `<tr>${cols.map(c => `<th style="text-align:left; padding:3px 8px; border-bottom:1px solid rgba(255,255,255,0.15); color:#a5b4fc;">${esc(c)}</th>`).join('')}</tr>` +
+      props[rowsKey].slice(0, 50).map(r => `<tr>${cols.map(c => `<td style="padding:3px 8px; border-bottom:1px solid rgba(255,255,255,0.06);">${esc(r[c])}</td>`).join('')}</tr>`).join('') +
+      '</table>';
+  } else {
+    for (const [k, v] of Object.entries(props)) {
+      if (v === null || typeof v === 'object') continue;
+      body += `<div style="font-size:0.8rem;"><span style="color:var(--text-muted);">${esc(k)}:</span> ${esc(v)}</div>`;
+    }
+  }
+  const children = (node.children || []).map(renderUiNode).join('');
+  return `<div style="border:1px solid rgba(99,102,241,0.3); border-radius:8px; padding:10px; margin:8px 0; background:rgba(99,102,241,0.06);">` +
+    `<div style="font-size:0.7rem; font-weight:700; color:#a5b4fc; margin-bottom:6px;">OpenUI · ${esc(node.type)}</div>${body}${children}</div>`;
+}
+
 export function formatMessage(ctx, text) {
   if (!text) return '';
 
@@ -208,6 +244,19 @@ export function formatMessage(ctx, text) {
     const id = `__PLACEHOLDER_${type}_${placeholderCounter++}__`;
     placeholders.push({ id, html });
     return id;
+  }
+
+  // 0. OpenUI ```ui blocks — validate; render component or strip (fallback to Markdown)
+  const uiStart = htmlContent.indexOf('```ui');
+  if (uiStart !== -1) {
+    const uiEnd = htmlContent.indexOf('```', uiStart + 5);
+    const raw = uiEnd === -1 ? htmlContent.slice(uiStart + 5) : htmlContent.slice(uiStart + 5, uiEnd);
+    let card = '';
+    try {
+      const node = validateUiNode(JSON.parse(raw));
+      card = savePlaceholder(renderUiNode(node), 'OPENUI');
+    } catch (e) { /* malformed → strip silently, Markdown fallback */ }
+    htmlContent = htmlContent.slice(0, uiStart) + (uiEnd === -1 ? '' : htmlContent.slice(uiEnd + 3)) + card;
   }
 
   // 1. Code blocks (```code```)
@@ -230,6 +279,15 @@ export function formatMessage(ctx, text) {
         'MD_LINK'
       );
     }
+  );
+
+  // 2.6 Citation chips [OKF: path] / [DB: table]
+  htmlContent = htmlContent.replace(
+    /\[(OKF|DB): ([^\]]+)\]/g,
+    (match, kind, ref) => savePlaceholder(
+      `<span style="display:inline-block; font-size:0.68rem; font-weight:600; padding:1px 6px; margin:0 2px; border-radius:9999px; background:rgba(16,185,129,0.15); color:#34d399; border:1px solid rgba(16,185,129,0.3);">${kind}: ${esc(ref.trim())}</span>`,
+      'CITE'
+    )
   );
 
   // 2.5. Make bare URLs clickable (after code & markdown links are protected)

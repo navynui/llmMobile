@@ -17,6 +17,7 @@ export class ChatTab extends LitElement {
     loadedModelName: { type: String },
     availableModels: { type: Array },
     toolsEnabled: { type: Boolean },
+    ragEnabled: { type: Boolean },
     loadingModel: { type: Boolean },
     loadProgress: { type: Number }
   };
@@ -37,6 +38,7 @@ export class ChatTab extends LitElement {
     this.loadedModelName = '';
     this.availableModels = [];
     this.toolsEnabled = false;
+    this.ragEnabled = false;
     this.loadingModel = false;
     this.loadProgress = -1;
 

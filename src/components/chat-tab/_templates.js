@@ -21,6 +21,9 @@ export function renderChat(ctx) {
         <button style="padding: 4px 10px; font-size: 0.75rem; font-weight: 600; border-radius: var(--radius-full); cursor: pointer; border: 1px solid ${ctx.toolsEnabled ? 'var(--primary)' : 'rgba(255,255,255,0.1)'}; background: ${ctx.toolsEnabled ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.04)'}; color: ${ctx.toolsEnabled ? '#a5b4fc' : 'var(--text-secondary)'}; margin-left: 8px;" @click="${() => { ctx.toolsEnabled = !ctx.toolsEnabled; }}" title="Enable AI tools (web search, file operations)">
           🛠️ Tools ${ctx.toolsEnabled ? 'ON' : 'OFF'}
         </button>
+        <button style="padding: 4px 10px; font-size: 0.75rem; font-weight: 600; border-radius: var(--radius-full); cursor: pointer; border: 1px solid ${ctx.ragEnabled ? 'var(--primary)' : 'rgba(255,255,255,0.1)'}; background: ${ctx.ragEnabled ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.04)'}; color: ${ctx.ragEnabled ? '#a5b4fc' : 'var(--text-secondary)'}; margin-left: 4px;" @click="${() => { ctx.ragEnabled = !ctx.ragEnabled; }}" title="Enable Agentic RAG (OKF knowledge search + read-only DB queries)">
+          📚 RAG ${ctx.ragEnabled ? 'ON' : 'OFF'}
+        </button>
         <div class="model-selector" style="margin-left: auto; display: flex; align-items: center; gap: 6px;">
           <select style="padding: 3px 8px; font-size: 0.72rem; border-radius: var(--radius-sm); border: 1px solid rgba(255,255,255,0.15); max-width: min(280px, 100%); cursor: pointer; ${ctx.loadingModel && !ctx.loadedModelName ? 'animation: selectGlow 1.2s ease-in-out infinite;' : ''}" 
             @change="${(e) => logic.selectModel(ctx, e.target.value)}"
@@ -45,7 +48,7 @@ export function renderChat(ctx) {
           <h3 style="font-family: var(--font-title); color: var(--text-secondary); margin-bottom: 8px;">LLM Chatbox</h3>
           <p style="font-size: 0.85rem; line-height: 1.4;">Send a message to interact with the currently loaded GGUF model in VRAM.</p>
         </div>
-      ` : ctx.messages.map((m, idx) => {
+      ` : ctx.messages.filter(m => m.role === 'user' || m.role === 'assistant').map((m, idx) => {
           const hasImages = m.images && m.images.length > 0;
           return html`
             ${hasImages ? html`
@@ -68,7 +71,7 @@ export function renderChat(ctx) {
                             <div class="tool-calls-bar">
                               ${m.toolCalls.map(tc => html`
                                 <div class="tool-call-item ${tc.status}">
-                                  <span class="tool-call-icon">${({web_search:'🔍',write_file:'📝',read_file:'📖',edit_file:'✏️'})[tc.name] || '🛠️'}</span>
+                                  <span class="tool-call-icon">${({web_search:'🔍',write_file:'📝',read_file:'📖',edit_file:'✏️',search_okf_bundle:'📚',read_okf_file:'📄',list_db_tables:'🗄️',run_readonly_sql:'🧮'})[tc.name] || '🛠️'}</span>
                                   <span class="tool-call-name">${tc.name.replace(/_/g, ' ')}</span>
                                   ${tc.status === 'running' ? html`<span class="tool-call-spinner"></span>` : html`<span class="tool-call-check">✓</span>`}
                                 </div>

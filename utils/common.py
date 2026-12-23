@@ -55,6 +55,25 @@ if not os.path.exists(KREA2_EDIT2_WORKFLOW_PATH):
 PROMPTS_FILE = "/app/PROMPTS"
 if not os.path.exists(PROMPTS_FILE):
     PROMPTS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "PROMPTS")
+# --- Hybrid Agentic RAG config (Phase 1) ---
+# OKF knowledge bundle: container mount /data/okf, host fallback ~/okf-knowledge (read-only).
+OKF_BUNDLE_PATH = os.environ.get("OKF_BUNDLE_PATH", "/data/okf")
+if not os.path.isdir(OKF_BUNDLE_PATH):
+    _host_okf = os.path.expanduser("~/okf-knowledge")
+    OKF_BUNDLE_PATH = _host_okf if os.path.isdir(_host_okf) else "/data/okf"
+
+# Structured DBs for rag_db, both read-only. Bench DB resolves via utils/db_utils.DB_PATH;
+# CMMS fleet DB: container mount /data/cmms, host fallback ~/dev/cmms.
+CMMS_DB_PATH = os.environ.get("CMMS_DB_PATH", "/data/cmms/fleet_prototype.db")
+if not os.path.exists(CMMS_DB_PATH):
+    _host_cmms = os.path.expanduser("~/dev/cmms/fleet_prototype.db")
+    CMMS_DB_PATH = _host_cmms if os.path.exists(_host_cmms) else "/data/cmms/fleet_prototype.db"
+
+ENABLE_RAG = os.environ.get("ENABLE_RAG", "1") == "1"
+RAG_MAX_TOOL_ITERATIONS = int(os.environ.get("RAG_MAX_TOOL_ITERATIONS", "7"))
+RAG_DB_QUERY_TIMEOUT_SECONDS = float(os.environ.get("RAG_DB_QUERY_TIMEOUT_SECONDS", "5"))
+RAG_DB_ROW_LIMIT = int(os.environ.get("RAG_DB_ROW_LIMIT", "100"))
+
 LLM_PROJECT_NAME = os.environ.get("LLM_PROJECT_NAME", "llmacpp")
 LLM_COMPOSE_DIR = os.environ.get("LLM_COMPOSE_DIR", "/llm-server")
 COMFYUI_HOST = os.environ.get("COMFYUI_HOST", "host.docker.internal:8188")
