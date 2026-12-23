@@ -65,3 +65,15 @@ def test_qa_cache_roundtrip_and_invalidation(tmp_path, monkeypatch):
     hit = qa_cache.lookup("what is X?")   # normalization: case/punct
     assert hit and hit["response_body"] == "X is a widget."
     assert qa_cache.lookup("what is X?", bypass=True) is None
+
+
+def test_qa_cache_invalidation_on_source_edit(tmp_path, monkeypatch):
+    from services.rag import qa_cache
+    monkeypatch.setattr(qa_cache, "INDEX_PATH", str(tmp_path / "qa2.db"))
+    bundle = tmp_path / "bundle"; (bundle).mkdir()
+    (bundle / "doc.md").write_text("v1 content")
+    monkeypatch.setattr(qa_cache, "OKF_BUNDLE_PATH", str(bundle))
+    qa_cache.store("explain doc", "markdown", "answer about doc", None, ["doc.md"])
+    assert qa_cache.lookup("explain doc") is not None
+    (bundle / "doc.md").write_text("v2 changed content")
+    assert qa_cache.lookup("explain doc") is None
