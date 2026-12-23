@@ -18,7 +18,7 @@ from services.rag.okf import INDEX_PATH, OKF_BUNDLE_PATH
 
 QA_DB_TTL_SECONDS = int(os.environ.get("RAG_QA_DB_TTL_SECONDS", "600"))
 NEAR_MATCH_MIN_SHARED = 3   # key terms shared for tier-2 fuzzy hits
-NEAR_MATCH_MIN_JACCARD = 0.85
+NEAR_MATCH_MIN_JACCARD = 0.70
 
 
 def _ensure(conn: sqlite3.Connection) -> None:
@@ -94,7 +94,7 @@ def lookup(query: str, bypass: bool = False) -> dict | None:
                 near = conn.execute(
                     f"SELECT c.{', c.'.join(cols[1:])} FROM qa_cache_fts f "
                     "JOIN qa_cache c ON c.id = f.rowid "
-                    "WHERE qa_cache_fts MATCH ? ORDER BY bm25(f) LIMIT 1", (expr,)).fetchone()
+                    "WHERE qa_cache_fts MATCH ? ORDER BY bm25(qa_cache_fts) LIMIT 1", (expr,)).fetchone()
                 if near is not None:
                     cached_terms = set(near[0].split())
                     new_terms = set(norm.split())

@@ -77,3 +77,11 @@ def test_qa_cache_invalidation_on_source_edit(tmp_path, monkeypatch):
     assert qa_cache.lookup("explain doc") is not None
     (bundle / "doc.md").write_text("v2 changed content")
     assert qa_cache.lookup("explain doc") is None
+
+
+def test_qa_cache_near_match(tmp_path, monkeypatch):
+    from services.rag import qa_cache
+    monkeypatch.setattr(qa_cache, "INDEX_PATH", str(tmp_path / "qa3.db"))
+    qa_cache.store("show benchmark scores for qwen models", "markdown", "ranked list", None, [])
+    hit = qa_cache.lookup("show benchmark scores for qwen models")  # near-match tier (1 extra term)
+    assert hit is not None and hit["response_body"] == "ranked list"

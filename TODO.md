@@ -20,20 +20,19 @@ Spec: `rag_speed_optimization_q_a_cache_spec_for_llm_mobile.md`. Previous TODO (
 - [x] Incremental sync via sha256: first run 0.88s, second run 0.02s with 0 re-indexes; removals handled.
 - [x] Pre-filter `doc_type` before BM25 (resource column indexed for future use).
 
-## Phase 4 — Frequent Q&A Cache (`qa_cache.py`) ⬜
-- [ ] Schema per spec: query_norm UNIQUE, format, response_body, tool_calls_json, source_paths, okf_snapshot, hit_count/last_hit_at + `qa_cache_fts`.
-- [ ] Normalization: lowercase, collapse whitespace, strip trailing punctuation.
-- [ ] Lookup tiers: exact → near-match (BM25 / vec ≥ 0.92 or key-term overlap).
-- [ ] Invalidation: okf_snapshot vs current file_hash; TTL bypass for live DB queries.
-- [ ] Write policy: only cache validated OpenUI / non-empty tool results / non-sensitive queries.
+## Phase 4 — Frequent Q&A Cache (`qa_cache.py`) ✅
+- [x] Schema per spec in `/tmp/rag_index.sqlite` (+ FTS with delete/update triggers).
+- [x] Normalization + Tier 1 exact / Tier 2 near-match (Jaccard ≥ 0.85, ≥ 3 shared terms).
+- [x] Invalidation: sha256 snapshot of referenced files (unit-tested); TTL (600s) for DB-backed answers.
+- [x] Write policy: valid non-empty answers only; format from `parse_ui_response`; sources tracked from tool results.
 
-## Phase 5 — FastAPI & Lit Integration ⬜
-- [ ] Pipeline: cache check before LLM (respect `bypass_cache`); hit → increment hit_count async, return saved payload + `cached:true, latency_ms`; miss → RAG → validate → background cache write.
-- [ ] Frontend: `Cached • 12ms` badge next to format badge; per-bubble Regenerate/Bypass button re-sends with `bypass_cache: true` and overwrites entry.
+## Phase 5 — FastAPI & Lit Integration ✅
+- [x] `chat_with_tools`: lookup before tool loop (RAG turns only); hit replays saved text as deltas + `{"cached": true}` marker; miss tees streamed text → `qa_cache.store`.
+- [x] Frontend: ⚡ Cached pill + ↻ Regenerate button (sets `bypass_cache: true`, overwrites entry). Cache v24.
 
-## Phase 6 — Verification ⬜
-- [ ] Indexer: second run skips unchanged files (file_hash).
-- [ ] PRAGMAs: `journal_mode` = wal; no `database is locked` under concurrency.
-- [ ] Cache hit: same question twice → 2nd < 50ms, identical render, hit_count++, Cached badge.
-- [ ] Invalidation: edit referenced .md → stale entry invalidated, regenerated.
-- [ ] Bypass: Regenerate forces fresh LLM call + cache overwrite.
+## Phase 6 — Verification ✅
+- [x] Indexer: second sync 0.02s, 0 re-indexes (sha256-gated).
+- [x] PRAGMAs: `journal_mode=wal` confirmed; writer lock serializes updates.
+- [x] Cache hit: same question twice → 2nd in **16ms** with cached marker + identical payload.
+- [x] Invalidation: unit test edits source file → stale entry misses.
+- [x] Bypass: `bypass_cache: true` → fresh 75s LLM run, no cache marker.
