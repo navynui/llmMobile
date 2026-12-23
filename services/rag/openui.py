@@ -20,7 +20,21 @@ def _extract_ui_fence(text: str) -> tuple[str, str | None]:
     """Return (text_without_first_ui_block, raw_block_or_None)."""
     start = text.find("```ui")
     if start == -1:
-        return text, None
+        # Models sometimes fence UI payloads as ```json — treat those as
+        # UI attempts too: strip them (markdown fallback) instead of leaking.
+        start = text.find("```json")
+        if start == -1:
+            return text, None
+        end = text.find("```", start + 7)
+        inner = text[start + 7:end] if end != -1 else text[start + 7:]
+        try:
+            obj = json.loads(inner)
+        except (json.JSONDecodeError, ValueError):
+            return text, None
+        if not (isinstance(obj, dict) and "ui" in obj):
+            return text, None  # ordinary code block — leave untouched
+        rest = text[end + 3:] if end != -1 else ""
+        return (text[:start].rstrip() + "\n" + rest.lstrip("\n")), None
     end = text.find("```", start + 5)
     if end == -1:
         # Unterminated fence: strip from the opener to EOF.

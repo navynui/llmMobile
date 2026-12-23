@@ -46,7 +46,12 @@ export class ChatTab extends LitElement {
     const saved = localStorage.getItem('chat_history');
     if (saved) {
       try {
-        this.messages = JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        // Sanitize: history is a record, not live state — collapse any
+        // in-flight artifacts (stuck thinking boxes, tool roles).
+        this.messages = parsed
+          .filter(m => m && (m.role === 'user' || m.role === 'assistant'))
+          .map(m => ({ ...m, done: true, isThinking: false }));
       } catch (e) {
         this.messages = [];
       }

@@ -207,7 +207,8 @@ RAG_SYSTEM_PROMPT = (
     "- Markdown: simple factual Q&A, single-paragraph explanations, quick status checks, "
     "conversational follow-ups.\n"
     "- OpenUI (structured payload): multi-row results (>3 rows), side-by-side comparisons, "
-    "KPI/dashboards, timelines or structured breakdowns. When using OpenUI, emit a fenced ```ui "
-    "code block containing valid JSON with a component tree; if unsure about the schema, prefer "
-    "Markdown."
+    "KPI/dashboards, timelines or structured breakdowns. When using OpenUI, the fence line must "
+    "be exactly ```ui (never ```json) and its body must be one JSON component tree, e.g. "
+    "{\"type\":\"table\",\"props\":{\"columns\":[...]},\"children\":[{\"type\":\"row\","
+    "\"props\":{\"cells\":[...]}}]}; if unsure about the schema, prefer Markdown."
 )
