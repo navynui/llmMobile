@@ -17,31 +17,50 @@ MAX_DEPTH = 6
 
 
 def _extract_ui_fence(text: str) -> tuple[str, str | None]:
-    """Return (text_without_first_ui_block, raw_block_or_None)."""
+    """Return (text_without_first_ui_block, raw_block_or_None).
+
+    Recognizes, in priority order: ```ui fences (always UI), ```json fences
+    whose body carries a 'ui' key (stripped, markdown fallback), and bare ```
+    fences whose body parses to a component-tree signature ({type, props|children}).
+    """
     start = text.find("```ui")
-    if start == -1:
-        # Models sometimes fence UI payloads as ```json — treat those as
-        # UI attempts too: strip them (markdown fallback) instead of leaking.
-        start = text.find("```json")
-        if start == -1:
-            return text, None
+    if start != -1:
+        end = text.find("```", start + 5)
+        if end == -1:
+            # Unterminated fence: strip from the opener to EOF.
+            return text[:start].rstrip(), text[start + 5:]
+        inner = text[start + 5:end]
+        rest = text[end + 3:]
+        return (text[:start].rstrip() + "\n" + rest.lstrip("\n")), inner
+
+    start = text.find("```json")
+    if start != -1:
         end = text.find("```", start + 7)
         inner = text[start + 7:end] if end != -1 else text[start + 7:]
         try:
             obj = json.loads(inner)
         except (json.JSONDecodeError, ValueError):
+            obj = None
+        if isinstance(obj, dict) and "ui" in obj:
+            rest = text[end + 3:] if end != -1 else ""
+            return (text[:start].rstrip() + "\n" + rest.lstrip("\n")), None
+
+    # Bare fences: accept only component-tree-shaped JSON bodies.
+    pos = 0
+    while True:
+        start = text.find("```", pos)
+        if start == -1:
             return text, None
-        if not (isinstance(obj, dict) and "ui" in obj):
-            return text, None  # ordinary code block — leave untouched
-        rest = text[end + 3:] if end != -1 else ""
-        return (text[:start].rstrip() + "\n" + rest.lstrip("\n")), None
-    end = text.find("```", start + 5)
-    if end == -1:
-        # Unterminated fence: strip from the opener to EOF.
-        return text[:start].rstrip(), text[start + 5:]
-    inner = text[start + 5:end]
-    rest = text[end + 3:]
-    return (text[:start].rstrip() + "\n" + rest.lstrip("\n")), inner
+        end = text.find("```", start + 3)
+        inner = text[start + 3:end] if end != -1 else text[start + 3:]
+        pos = (end + 3) if end != -1 else len(text)
+        try:
+            obj = json.loads(inner)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("type"), str) and ("props" in obj or "children" in obj):
+            rest = text[end + 3:] if end != -1 else ""
+            return (text[:start].rstrip() + "\n" + rest.lstrip("\n")), inner
 
 
 def _validate_node(node, depth: int = 0):
@@ -76,13 +95,17 @@ def parse_ui_response(text: str) -> dict:
     stripped, raw = _extract_ui_fence(text)
     if raw is None:
         return {"mode": "markdown", "text": text, "payload": None}
-    try:
-        payload = json.loads(raw)
-        payload = _validate_node(payload)
-        return {"mode": "openui", "text": stripped, "payload": payload}
-    except (json.JSONDecodeError, ValueError) as e:
-        log.warning("OpenUI payload invalid (%s) — falling back to Markdown", e)
+    payload = None
+    while raw is not None:
+        try:
+            candidate = _validate_node(json.loads(raw))
+            payload = candidate  # last valid block wins
+        except (json.JSONDecodeError, ValueError) as e:
+            log.warning("OpenUI payload invalid (%s) — falling back to Markdown", e)
+        stripped, raw = _extract_ui_fence(stripped)
+    if payload is None:
         return {"mode": "markdown", "text": stripped, "payload": None}
+    return {"mode": "openui", "text": stripped, "payload": payload}
 
 
 if __name__ == "__main__":  # quick manual check

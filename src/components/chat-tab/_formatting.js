@@ -209,6 +209,18 @@ function validateUiNode(node, depth = 0) {
 
 function renderUiNode(node) {
   const props = node.props || {};
+  // table: props.columns (strings or {key,label}) + children rows with cells
+  if (Array.isArray(props.columns) && Array.isArray(node.children)) {
+    const cols = props.columns.map(c => typeof c === 'string' ? { key: c, label: c } : { key: c.key ?? c.label, label: c.label ?? c.key });
+    const th = c => `<th style="text-align:left; padding:3px 8px; border-bottom:1px solid rgba(255,255,255,0.15); color:#a5b4fc;">${esc(c.label)}</th>`;
+    const rows = node.children.slice(0, 50).map(r => {
+      const cells = Array.isArray(r.props?.cells) ? r.props.cells : [];
+      return `<tr>${cols.map((c, i) => `<td style="padding:3px 8px; border-bottom:1px solid rgba(255,255,255,0.06);">${esc(String(cells[i] ?? ''))}</td>`).join('')}</tr>`;
+    }).join('');
+    return `<div style="border:1px solid rgba(99,102,241,0.3); border-radius:8px; padding:10px; margin:8px 0; background:rgba(99,102,241,0.06);">` +
+      (props.title || props.caption ? `<div style="font-size:0.75rem; font-weight:700; color:#a5b4fc; margin-bottom:6px;">${esc(props.title || props.caption)}</div>` : '') +
+      `<table style="border-collapse: collapse; font-size: 0.8rem; width: 100%;"><tr>${cols.map(th).join('')}</tr>${rows}</table></div>`;
+  }
   const rowsKey = ['rows', 'items', 'records', 'data'].find(k => Array.isArray(props[k]));
   let body = '';
   if (rowsKey && props[rowsKey].length && typeof props[rowsKey][0] === 'object') {
