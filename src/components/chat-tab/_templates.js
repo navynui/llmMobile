@@ -48,7 +48,7 @@ export function renderChat(ctx) {
           <h3 style="font-family: var(--font-title); color: var(--text-secondary); margin-bottom: 8px;">LLM Chatbox</h3>
           <p style="font-size: 0.85rem; line-height: 1.4;">Send a message to interact with the currently loaded GGUF model in VRAM.</p>
         </div>
-      ` : ctx.messages.filter(m => m.role === 'user' || m.role === 'assistant').map((m, idx) => {
+      ` : ctx.messages.filter(m => (m.role === 'user' || m.role === 'assistant') && !m.hidden).map((m, idx) => {
           const hasImages = m.images && m.images.length > 0;
           return html`
             ${hasImages ? html`

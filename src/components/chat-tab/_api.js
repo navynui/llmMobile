@@ -479,9 +479,11 @@ export async function sendMessage(ctx) {
             if (parsed.type === 'tool_history') {
               if (parsed.messages && parsed.messages.length) {
                 const updated = [...ctx.messages];
-                // Insert tool messages right after the current assistant message
+                // Insert tool-chain messages right after the current assistant
+                // message (context only — never rendered: echoes would show as
+                // empty assistant bubbles / duplicate questions).
                 const insertAt = assistantMessageIndex + 1;
-                updated.splice(insertAt, 0, ...parsed.messages);
+                updated.splice(insertAt, 0, ...parsed.messages.map(m => ({ ...m, hidden: true })));
                 ctx.messages = updated;
               }
               continue;
