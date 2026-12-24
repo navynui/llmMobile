@@ -14,15 +14,15 @@ Spec: `rag_speed_optimization_q_a_cache_spec_for_llm_mobile.md`. Previous TODO (
 - [x] `services/rag/db_config.py`: all PRAGMAs on every connection; verified `journal_mode=wal`.
 - [x] Separation: `open_read()` (ro URI when file exists) / `open_write()` under `writer_lock`.
 
-## Phase 3 — OKF Indexing & Retrieval ✅ (in `services/rag/okf.py`, new `/tmp/rag_index.sqlite`)
+## Phase 3 — OKF Indexing & Retrieval ✅ (in `services/rag/okf.py`; persistent `/data/rag/rag_index.sqlite` volume)
 - [x] Schema per spec: `okf_docs` (+doc_type/resource indexes) + content-synced FTS5 with delete/update triggers.
 - [x] Concept-level chunking: whole file as one chunk (rel_path UNIQUE); no fixed-token split.
 - [x] Incremental sync via sha256: first run 0.88s, second run 0.02s with 0 re-indexes; removals handled.
 - [x] Pre-filter `doc_type` before BM25 (resource column indexed for future use).
 
 ## Phase 4 — Frequent Q&A Cache (`qa_cache.py`) ✅
-- [x] Schema per spec in `/tmp/rag_index.sqlite` (+ FTS with delete/update triggers).
-- [x] Normalization + Tier 1 exact / Tier 2 near-match (Jaccard ≥ 0.85, ≥ 3 shared terms).
+- [x] Schema per spec in the same SQLite file (+ FTS with delete/update triggers).
+- [x] Normalization + Tier 1 exact / Tier 2 near-match (Jaccard ≥ 0.70, ≥ 3 shared terms).
 - [x] Invalidation: sha256 snapshot of referenced files (unit-tested); TTL (600s) for DB-backed answers.
 - [x] Write policy: valid non-empty answers only; format from `parse_ui_response`; sources tracked from tool results.
 
