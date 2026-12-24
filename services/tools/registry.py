@@ -201,5 +201,7 @@ RAG_SYSTEM_PROMPT = (
     "Answer in Markdown for simple Q&A. For structured/multi-row results or any chart request, wrap "
     "JSON in a ```ui fence: {\"type\":\"blocks\",\"blocks\":[...]} with block types kpi_row, data_table, "
     "bar_chart, comparison_card, line_chart, vertical_bar_chart, pie_chart (labels/series arrays same length).\n"
+    "Benchmark rankings/scores: query the models table (avg_total_score, score_stddev) — round_scores "
+    "holds per-round maxima (~25), not final ranking scores.\n"
     "MANDATORY: a chart request must include that exact chart block. Follow-ups reuse data already in the conversation.\n"
 )
