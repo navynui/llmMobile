@@ -11,6 +11,7 @@ Flow:
 
 import asyncio
 import json
+import re
 import traceback
 
 import httpx
@@ -238,6 +239,14 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
             choice = result.get("choices", [{}])[0]
             finish_reason = choice.get("finish_reason", "")
             msg = choice.get("message", {})
+
+            # Imitated tool-call syntax printed as text (no real tool_calls): one correction retry.
+            if finish_reason != "tool_calls" and re.search(r"(?:<|&lt;)/?tool_call", msg.get("content") or ""):
+                messages.append(msg)
+                messages.append({"role": "user", "content":
+                    "Your previous message printed tool-call syntax as text. Either invoke a tool "
+                    "through the proper tool_calls mechanism or answer directly in prose."})
+                continue
 
             # ── Normal completion (no more tool calls) ────────────────
             if finish_reason != "tool_calls" or not msg.get("tool_calls"):
