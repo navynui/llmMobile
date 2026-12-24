@@ -1,38 +1,34 @@
-# TODO: RAG Speed Optimization & Q&A Cache
+# TODO: OpenUI Inline SVG Charts
 
-Spec: `rag_speed_optimization_q_a_cache_spec_for_llm_mobile.md`. Previous TODO (Hybrid Agentic RAG + OpenUI) completed and wiped — see git history.
+Spec: `openui_inline_svg_charts_spec_for_llm_mobile.md`. Previous TODO (RAG speed + Q&A cache) completed and wiped — see git history.
+
+**Reality check vs spec names:** there is no `openui_adapter.py` — backend validation lives in `services/rag/openui.py` (lambda `_BLOCK_CHECKS`, not Pydantic); Lit renderer is `src/components/openui-renderer.js` (tone map already there: emerald/blue/amber/purple/neutral).
 
 ---
 
-## Phase 1 — Agent Inspection (read-only first) ✅
-- [x] Existing FTS5 index in `services/rag/okf.py` (char-chunking + mtime fingerprint) — upgraded, not from scratch.
-- [x] Read-only URIs for bench/CMMS confirmed; no WAL tuning yet (added).
-- [x] `sqlite-vec` NOT installed → FTS5-only + normalized-text hashing for phase 1.
-- [x] Cache points: check before tool loop, write after final text in `chat_with_tools`.
+## Phase 1 — Agent Inspection (read-only first) ⬜
+- [ ] Confirm backend block-validation path (`services/rag/openui.py::_validate_blocks`).
+- [ ] Confirm Lit renderer switch (`openui-renderer.js::_renderBlock`) + existing tone constants.
+- [ ] Confirm chat bubble already dedupes headers (mode pill once) — no duplicate "OpenUI" labels.
 
-## Phase 2 — SQLite Tuning (`db_config.py`) ✅
-- [x] `services/rag/db_config.py`: all PRAGMAs on every connection; verified `journal_mode=wal`.
-- [x] Separation: `open_read()` (ro URI when file exists) / `open_write()` under `writer_lock`.
+## Phase 2 — Backend Schema Extension (`services/rag/openui.py`) ⬜
+- [ ] `line_chart`: title?, labels[], series[{name, values[], tone}], unit?, area? — reject if labels empty or any `len(values) != len(labels)`.
+- [ ] `vertical_bar_chart`: same shape/rules; single + grouped series.
+- [ ] `pie_chart`: donut? (default true), items[{label, value, tone}], unit? — reject if items empty or sum ≤ 0; auto-assign distinct tones when all identical.
+- [ ] Register all three in `_BLOCK_CHECKS` / known-blocks list (backend + client `_formatting.js`).
 
-## Phase 3 — OKF Indexing & Retrieval ✅ (in `services/rag/okf.py`; persistent `/data/rag/rag_index.sqlite` volume)
-- [x] Schema per spec: `okf_docs` (+doc_type/resource indexes) + content-synced FTS5 with delete/update triggers.
-- [x] Concept-level chunking: whole file as one chunk (rel_path UNIQUE); no fixed-token split.
-- [x] Incremental sync via sha256: first run 0.88s, second run 0.02s with 0 re-indexes; removals handled.
-- [x] Pre-filter `doc_type` before BM25 (resource column indexed for future use).
+## Phase 3 — Lit Inline SVG Rendering (`openui-renderer.js`) ⬜
+- [ ] Shared: same single-border dark card; gridlines `rgba(255,255,255,0.08)` dashed; 11px muted labels, tabular-nums; `@state()` hover tooltip/highlight (zero deps).
+- [ ] `line_chart`: viewBox 600×220, polylines + points, area gradient fill (single series), legend row when multi-series.
+- [ ] `vertical_bar_chart`: slot-divided grouped bars, rounded tops rx=4, value labels when ≤8 labels single-series, hover opacity.
+- [ ] `pie_chart`: viewBox 180×180, stroke-dasharray donut (stroke-width 28, centered total) or arc-path pie; legend with dot + value + %.
 
-## Phase 4 — Frequent Q&A Cache (`qa_cache.py`) ✅
-- [x] Schema per spec in the same SQLite file (+ FTS with delete/update triggers).
-- [x] Normalization + Tier 1 exact / Tier 2 near-match (Jaccard ≥ 0.70, ≥ 3 shared terms).
-- [x] Invalidation: sha256 snapshot of referenced files (unit-tested); TTL (600s) for DB-backed answers.
-- [x] Write policy: valid non-empty answers only; format from `parse_ui_response`; sources tracked from tool results.
+## Phase 4 — System Prompt Chart Rules (`services/tools/registry.py`) ⬜
+- [ ] line_chart → trends over time; vertical_bar_chart → discrete comparisons 2–10 items; pie_chart → part-to-whole only (≤6 slices); horizontal bar_chart for long labels; flat arrays, equal lengths.
 
-## Phase 5 — FastAPI & Lit Integration ✅
-- [x] `chat_with_tools`: lookup before tool loop (RAG turns only); hit replays saved text as deltas + `{"cached": true}` marker; miss tees streamed text → `qa_cache.store`.
-- [x] Frontend: ⚡ Cached pill + ↻ Regenerate button (sets `bypass_cache: true`, overwrites entry). Cache v24.
-
-## Phase 6 — Verification ✅
-- [x] Indexer: second sync 0.02s, 0 re-indexes (sha256-gated).
-- [x] PRAGMAs: `journal_mode=wal` confirmed; writer lock serializes updates.
-- [x] Cache hit: same question twice → 2nd in **16ms** with cached marker + identical payload.
-- [x] Invalidation: unit test edits source file → stale entry misses.
-- [x] Bypass: `bypass_cache: true` → fresh 75s LLM run, no cache marker.
+## Phase 5 — Verification ⬜
+- [ ] Line chart prompt → polyline + gradient + gridlines + hover.
+- [ ] Vertical bar prompt → rounded bars, labels, units.
+- [ ] Donut prompt → ring + centered total + %-legend.
+- [ ] Multi-block: kpi_row + line_chart in one bubble, no duplicate headers.
+- [ ] Fallback: mismatched lengths degrade only that block (unit test).

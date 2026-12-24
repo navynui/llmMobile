@@ -206,7 +206,8 @@ function validateUiNode(node, depth = 0) {
   if (node.type === 'blocks' || Array.isArray(node.blocks)) {
     node.type = 'blocks';
     if (!Array.isArray(node.blocks)) throw new Error('bad blocks');
-    const known = ['kpi_row', 'data_table', 'comparison_card', 'tabs', 'bar_chart'];
+    const known = ['kpi_row', 'data_table', 'comparison_card', 'tabs', 'bar_chart',
+                   'line_chart', 'vertical_bar_chart', 'pie_chart'];
     node.blocks = node.blocks.filter(b => b && typeof b === 'object' && known.includes(b.type));
     if (!node.blocks.length) throw new Error('no valid blocks');
     return node;

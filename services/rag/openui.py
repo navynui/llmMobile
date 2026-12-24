@@ -83,9 +83,35 @@ def _validate_node(node, depth: int = 0):
     return out
 
 
+def _chart_shape_ok(b) -> bool:
+    """line_chart / vertical_bar_chart: labels non-empty; every series' values
+    length matches labels (flat-array contract)."""
+    labels = b.get("labels")
+    series = b.get("series")
+    if not isinstance(labels, list) or not labels:
+        return False
+    if not isinstance(series, list) or not series:
+        return False
+    return all(isinstance(s, dict) and isinstance(s.get("values"), list)
+               and len(s["values"]) == len(labels) for s in series)
+
+
+def _pie_ok(b) -> bool:
+    items = b.get("items")
+    if not isinstance(items, list) or not items:
+        return False
+    try:
+        return sum(float(i.get("value", 0)) for i in items if isinstance(i, dict)) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 _BLOCK_CHECKS = {
     "kpi_row": lambda b: isinstance(b.get("items"), list) and bool(b["items"])
                       and all(isinstance(i, dict) for i in b["items"]),
+    "line_chart": _chart_shape_ok,
+    "vertical_bar_chart": _chart_shape_ok,
+    "pie_chart": _pie_ok,
     "data_table": lambda b: isinstance(b.get("columns"), list) and isinstance(b.get("rows"), list),
     "comparison_card": lambda b: isinstance(b.get("subjects"), list) and isinstance(b.get("metrics"), list),
     "tabs": lambda b: isinstance(b.get("tabs"), list) and all(

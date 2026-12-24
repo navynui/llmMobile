@@ -216,6 +216,8 @@ RAG_SYSTEM_PROMPT = (
     "- 2-3 way comparisons: {\"type\":\"comparison_card\",\"subjects\":[...],\"metrics\":[{\"label\":...,"
     "\"values\":[...],\"winner_index\":i}]}; use tabs when there are >2 distinct tables.\n"
     "- Quick ranking glance: {\"type\":\"bar_chart\",\"items\":[{\"label\":...,\"value\":...}]}\n"
+    "- Charts: line_chart for trends over time; vertical_bar_chart for comparing 2-10 categories; "
+    "pie_chart only for part-to-whole (<=6 slices). Flat arrays: labels and series[].values same length.\n"
     "Copy this exact shape (fill real values): ```ui\n"
     "{\"type\":\"blocks\",\"blocks\":[{\"type\":\"kpi_row\",\"items\":[{\"label\":\"Top TPS\",\"value\":\"119.8\"}]},"
     "{\"type\":\"data_table\",\"title\":\"Ranking\",\"columns\":[{\"key\":\"model\",\"label\":\"Model\"},"

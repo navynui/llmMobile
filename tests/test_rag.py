@@ -85,3 +85,19 @@ def test_qa_cache_near_match(tmp_path, monkeypatch):
     qa_cache.store("show benchmark scores for qwen models", "markdown", "ranked list", None, [])
     hit = qa_cache.lookup("show benchmark scores for qwen models")  # near-match tier (1 extra term)
     assert hit is not None and hit["response_body"] == "ranked list"
+
+
+def test_chart_blocks_validation():
+    good = ('{"type":"blocks","blocks":['
+            '{"type":"line_chart","labels":["a","b"],"series":[{"name":"s","values":[1,2]}]},'
+            '{"type":"vertical_bar_chart","labels":["x"],"series":[{"name":"s","values":[5]}]},'
+            '{"type":"pie_chart","items":[{"label":"p","value":2},{"label":"q","value":3}]}]}')
+    r = parse_ui_response(f"```ui\n{good}\n```")
+    assert r["mode"] == "openui" and len(r["payload"]["blocks"]) == 3
+
+def test_chart_length_mismatch_degrades_only_block():
+    mixed = ('{"type":"blocks","blocks":['
+             '{"type":"line_chart","labels":["a","b"],"series":[{"name":"s","values":[1]}]},'
+             '{"type":"pie_chart","items":[{"label":"p","value":1}]}]}')
+    r = parse_ui_response(f"```ui\n{mixed}\n```")
+    assert r["mode"] == "openui" and len(r["payload"]["blocks"]) == 1
