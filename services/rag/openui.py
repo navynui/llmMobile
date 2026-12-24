@@ -164,6 +164,9 @@ def parse_ui_response(text: str) -> dict:
             if isinstance(obj, dict) and (obj.get("type") == "blocks" or isinstance(obj.get("blocks"), list)):
                 obj.setdefault("type", "blocks")
                 candidate = {"type": "blocks", "blocks": _validate_blocks(obj)}
+            elif isinstance(obj, dict) and obj.get("type") in _BLOCK_CHECKS:
+                # bare single block (model forgot the blocks wrapper) → wrap
+                candidate = {"type": "blocks", "blocks": _validate_blocks({"type": "blocks", "blocks": [obj]})}
             else:
                 candidate = _validate_node(obj)
             payload = candidate  # last valid block wins

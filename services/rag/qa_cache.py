@@ -106,7 +106,12 @@ def lookup(query: str, bypass: bool = False) -> dict | None:
             return None
         row = dict(zip(cols, row))
         # invalidation: referenced OKF files changed?
-        if row["okf_snapshot"] and row["okf_snapshot"] != _file_snapshot(json.loads(row["source_paths"] or "[]")):
+        try:
+            paths = json.loads(row["source_paths"] or "[]")
+        except (json.JSONDecodeError, TypeError):
+            paths = []
+        if row["okf_snapshot"] and isinstance(paths, list) \
+                and row["okf_snapshot"] != _file_snapshot([str(p) for p in paths]):
             return None
         # TTL for DB-backed answers
         if row["tool_calls_json"] and "run_readonly_sql" in row["tool_calls_json"]:

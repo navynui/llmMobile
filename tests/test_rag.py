@@ -101,3 +101,8 @@ def test_chart_length_mismatch_degrades_only_block():
              '{"type":"pie_chart","items":[{"label":"p","value":1}]}]}')
     r = parse_ui_response(f"```ui\n{mixed}\n```")
     assert r["mode"] == "openui" and len(r["payload"]["blocks"]) == 1
+
+
+def test_bare_chart_block_wrapped():
+    r = parse_ui_response('```ui\n{"type":"pie_chart","items":[{"label":"a","value":1}]}\n```')
+    assert r["mode"] == "openui" and r["payload"]["blocks"][0]["type"] == "pie_chart"

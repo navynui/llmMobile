@@ -202,6 +202,9 @@ function validateUiNode(node, depth = 0) {
   if (depth > 6) throw new Error('too deep');
   if (typeof node !== 'object' || node === null || Array.isArray(node)) throw new Error('node must be object');
   if (Array.isArray(node.blocks) && typeof node.type !== 'string') node.type = 'blocks';
+  const KNOWN_BLOCKS = ['kpi_row', 'data_table', 'comparison_card', 'tabs', 'bar_chart',
+                        'line_chart', 'vertical_bar_chart', 'pie_chart'];
+  if (KNOWN_BLOCKS.includes(node.type)) { node = { type: 'blocks', blocks: [node] }; }
   if (typeof node.type !== 'string' || !node.type.trim()) throw new Error('missing type');
   if (node.type === 'blocks' || Array.isArray(node.blocks)) {
     node.type = 'blocks';
