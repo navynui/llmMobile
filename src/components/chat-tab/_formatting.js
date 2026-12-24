@@ -275,6 +275,9 @@ export function formatMessage(ctx, text) {
     return id;
   }
 
+  // -0. Strip imitated tool-call XML the model sometimes prints as text
+  htmlContent = htmlContent.replace(/&lt;tool_call&gt;[\s\S]*?&lt;\/tool_call&gt;/g, '').replace(/&lt;tool_call&gt;[\s\S]*$/, '');
+
   // 0. OpenUI blocks — validate; render component or strip (Markdown fallback).
   // Lenient extraction mirrors the backend: ```ui first, then ```json / bare
   // fences whose body parses to a UI signature ({blocks:[...]} or component tree).

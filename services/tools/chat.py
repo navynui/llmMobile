@@ -371,6 +371,9 @@ def _maybe_cache(query: str, text: str, tool_history: list, messages: list) -> N
     """Store a valid answer in the Q&A cache (never broken/fallback/error turns)."""
     if not text.strip() or "[DONE]" in text:
         return
+    import re as _re0
+    text = _re0.sub(r"<tool_call>[\s\S]*?</tool_call>", "", text)
+    text = _re0.sub(r"<tool_call>[\s\S]*$", "", text).strip()
     try:
         from services.rag import qa_cache, openui
         mode = openui.parse_ui_response(text)["mode"]
