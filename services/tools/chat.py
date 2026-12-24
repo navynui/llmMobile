@@ -20,6 +20,18 @@ from fastapi.responses import StreamingResponse
 
 from .executor import execute_tool_call
 from .registry import TOOL_DEFINITIONS, RAG_TOOL_DEFINITIONS, RAG_TOOL_NAMES, RAG_SYSTEM_PROMPT
+
+TOOL_NAMES = {t["function"]["name"] for t in TOOL_DEFINITIONS} | RAG_TOOL_NAMES
+
+
+def _parse_imulated_calls(text: str) -> list:
+    """Parse model-printed tool XML (imitated instead of real tool_calls)."""
+    out = []
+    for m in re.finditer(r"<function=([\w-]+)>(.*?)</function>", text, re.DOTALL):
+        args = {p.group(1): p.group(2).strip()
+                for p in re.finditer(r"<parameter=([\w-]+)>\s*(.*?)\s*</parameter>", m.group(2), re.DOTALL)}
+        out.append({"name": m.group(1), "args": args})
+    return out
 from utils.common import ENABLE_RAG, RAG_MAX_TOOL_ITERATIONS, get_strata_headers, is_strata_url
 
 MAX_TOOL_ITERATIONS = 10
@@ -240,8 +252,19 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
             finish_reason = choice.get("finish_reason", "")
             msg = choice.get("message", {})
 
-            # Imitated tool-call syntax printed as text (no real tool_calls): one correction retry.
+            # Imitated tool-call syntax printed as text: execute it locally if names are known,
+            # otherwise one correction retry.
             if finish_reason != "tool_calls" and re.search(r"(?:<|&lt;)/?tool_call", msg.get("content") or ""):
+                imitated = _parse_imulated_calls(msg.get("content") or "")
+                known = [c for c in imitated if c["name"] in TOOL_NAMES]
+                if known:
+                    messages.append(msg)
+                    for c in known:
+                        tc = {"function": {"name": c["name"], "arguments": json.dumps(c["args"])}}
+                        res = await execute_tool_call(tc)
+                        messages.append({"role": "tool", "tool_call_id": f"imulated_{c['name']}",
+                                         "content": res})
+                    continue
                 messages.append(msg)
                 messages.append({"role": "user", "content":
                     "Your previous message printed tool-call syntax as text. Either invoke a tool "
