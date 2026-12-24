@@ -406,6 +406,8 @@ def _maybe_cache(query: str, text: str, tool_history: list, messages: list) -> N
     import re as _re0
     text = _re0.sub(r"<tool_call>[\s\S]*?</tool_call>", "", text)
     text = _re0.sub(r"<tool_call>[\s\S]*$", "", text).strip()
+    if _re0.search(r"(?:don't|do not) have (?:the )?data", text, _re0.I):
+        return  # never cache context-refusals
     try:
         from services.rag import qa_cache, openui
         mode = openui.parse_ui_response(text)["mode"]
