@@ -305,15 +305,38 @@ export function formatMessage(ctx, text) {
   const uq = String(lastUserMsg?.content || '');
   const want = /pie/i.test(uq) ? 'pie' : /line|trend/i.test(uq) ? 'line' : /(bar|column|graph)/i.test(uq) ? 'bar' : null;
   if (want && !/pie_chart|vertical_bar_chart|line_chart|bar_chart|"type"\s*:\s*"chart"/.test(text)) {
-    const tbl = [];
-    for (const ln of htmlContent.split('\n')) {
-      if (/^\s*\|/.test(ln)) tbl.push(ln.trim().split('|').slice(1, -1).map(c => c.trim()));
-      else if (/^\S+(\s{2,}\S+)+$/.test(ln.trim())) tbl.push(ln.trim().split(/\s{2,}/));
-      else if (tbl.length) break;
+    let rows = null, head = null;
+    const fm = htmlContent.match(/```(?:ui|json)?\s*([\s\S]*?)```/);
+    if (fm) {
+      try {
+        const o = JSON.parse(fm[1]);
+        const tb = (o.blocks || [o]).find(b => b && b.type === 'data_table');
+        if (tb && Array.isArray(tb.rows)) {
+          const cols = tb.columns;
+          if (Array.isArray(cols) && cols.every(c => typeof c === 'string')) {
+            const keys = cols.map((c, i) => String(c).trim().toLowerCase().replace(/\s+/g, '_') || ('c' + i));
+            head = cols.slice();
+            rows = tb.rows.filter(r => Array.isArray(r)).map(r => r.slice());
+          } else if (Array.isArray(cols) && cols.every(c => c && typeof c === 'object')) {
+            const keys = cols.map(c => c.key);
+            head = cols.map(c => c.label || c.key);
+            rows = tb.rows.filter(r => r && typeof r === 'object').map(r => keys.map(k => r[k]));
+          }
+        }
+      } catch { /* fall back to markdown */ }
     }
-    const rows = tbl.filter(r => r.length && !r.every(c => /^:?-{2,}:?$/.test(c)));
-    if (rows.length >= 2) {
-      const head = rows[0], body = rows.slice(1);
+    if (!rows) {
+      const tbl = [];
+      for (const ln of htmlContent.split('\n')) {
+        if (/^\s*\|/.test(ln)) tbl.push(ln.trim().split('|').slice(1, -1).map(c => c.trim()));
+        else if (/^\S+(\s{2,}\S+)+$/.test(ln.trim())) tbl.push(ln.trim().split(/\s{2,}/));
+        else if (tbl.length) break;
+      }
+      const filt = tbl.filter(r => r.length && !r.every(c => /^:?-{2,}:?$/.test(c)));
+      if (filt.length >= 2) { head = filt[0]; rows = filt.slice(1); }
+    }
+    if (rows && rows.length >= 2) {
+      const body = rows;
       let vIdx = -1;
       for (let j = 1; j < head.length; j++) {
         if (body.every(r => r[j] !== undefined && r[j] !== '' && Number.isFinite(Number(r[j])))) { vIdx = j; break; }

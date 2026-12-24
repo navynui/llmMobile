@@ -86,7 +86,7 @@ async def _llama_chat_completion(
         return resp.json()
 
 
-async def _stream_final_guarded(messages, server_url, model, buf):
+async def _stream_final_guarded(messages, server_url, model, buf, want_chart=False):
     """Stream final answer; if the streamed text was pure imitated tool-XML
     (probe was clean, stream re-sampled into fake syntax), correct and re-stream."""
     async for chunk in _stream_final_response(messages, server_url, model=model):
@@ -102,6 +102,13 @@ async def _stream_final_guarded(messages, server_url, model, buf):
             async for chunk in _stream_final_response(messages, server_url, model=model):
                 yield chunk
                 _acc_sse(buf, chunk)
+    if want_chart and "```ui" not in raw and not re.search(r"^\s*\|", raw, re.M):
+        messages.append({"role": "user", "content":
+            "The user asked for a chart. Emit one ```ui data_table block (columns "
+            "Model/Score) containing every row you cited above."})
+        async for chunk in _stream_final_response(messages, server_url, model=model):
+            yield chunk
+            _acc_sse(buf, chunk)
 
 
 async def _stream_final_response(
@@ -308,6 +315,7 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                     buf: list[str] = []
                     async for chunk in _stream_final_guarded(
                         messages, server_url, model=data.get("model", "default"), buf=buf,
+                        want_chart=bool(last_user and re.search(r"pie|bar|column|line|chart", last_user, re.I)),
                     ):
                         yield chunk
                     if rag_active and last_user:
@@ -386,6 +394,7 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
             buf: list[str] = []
             async for chunk in _stream_final_guarded(
                 digest, server_url, model=data.get("model", "default"), buf=buf,
+                want_chart=bool(last_user and re.search(r"pie|bar|column|line|chart", last_user, re.I)),
             ):
                 yield chunk
             if rag_active and last_user:
