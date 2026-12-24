@@ -1,5 +1,6 @@
 import { Confirm } from '../../components/_confirm.js';
 import { TOOL_DEFINITIONS, RAG_TOOL_DEFINITIONS } from './_tools.js';
+import { apiFetch } from '../../utils/api.js';
 
 function _api(ctx, endpoint) {
   const apis = {
@@ -331,6 +332,37 @@ export async function sendMessage(ctx) {
 
   textarea.value = '';
   textarea.style.height = '40px';
+
+  // Demo: render every OpenUI block at once from real ranking data (no LLM call)
+  if (text.trim().toLowerCase() === 'demo' && !base64Image) {
+    try {
+      const data = await apiFetch('/api/benchmarks');
+      const rows = (data.benchmarks || []).filter(r => r.is_tested).slice(0, 6);
+      const scores = rows.map(r => Number(r.avg_score ?? r.score ?? 0));
+      const cats = {};
+      rows.forEach(r => { const c = r.category_label || '❓'; cats[c] = (cats[c] || 0) + 1; });
+      const blocks = [
+        { type: 'kpi_row', items: [
+          { label: 'Top score', value: String(scores[0] ?? '—') },
+          { label: 'Models shown', value: String(rows.length) },
+          { label: 'Tok/s (top)', value: String(rows[0]?.tokens_sec ?? '—') } ] },
+        { type: 'data_table', title: 'Top models', columns: [
+            { key: 'model', label: 'Model' }, { key: 'score', label: 'Score', render: 'bar' },
+            { key: 'tps', label: 'Tok/s' } ],
+          rows: rows.map(r => ({ model: r.model, score: r.avg_score ?? r.score, tps: r.tokens_sec })) },
+        { type: 'bar_chart', title: 'Scores', items: rows.map(r => ({ label: String(r.model).slice(0, 18), value: Number(r.avg_score ?? r.score ?? 0) })) },
+        { type: 'vertical_bar_chart', title: 'Score by rank', labels: rows.map((_, i) => `#${i + 1}`), series: [{ name: 'score', values: scores }] },
+        { type: 'pie_chart', title: 'Categories', items: Object.entries(cats).map(([label, value]) => ({ label, value })) },
+        rows.length > 1 ? { type: 'comparison_card', title: 'Top 2', subjects: [rows[0].model, rows[1].model],
+          metrics: [{ label: 'Score', values: [scores[0], scores[1]], winner_index: 0 },
+                    { label: 'Tok/s', values: [rows[0]?.tokens_sec ?? 0, rows[1]?.tokens_sec ?? 0], winner_index: 0 }] } : null,
+      ].filter(Boolean);
+      ctx.messages = [...ctx.messages, { role: 'user', content: text },
+        { role: 'assistant', content: '```ui\n' + JSON.stringify({ type: 'blocks', blocks }) + '\n```',
+          thinking: '', done: true, isThinking: false, toolCalls: [] }];
+      return;
+    } catch { /* fall through to a normal send */ }
+  }
 
   // Build the messages array for the API, including image data if present
   let apiMessages = [];

@@ -60,6 +60,7 @@ export const chatStyles = css`
     }
 
     .assistant .bubble {
+      width: 100%;
       position: relative;
       background: var(--bg-card);
       border: 1px solid var(--border-color);

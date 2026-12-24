@@ -191,28 +191,19 @@ export class OpenUiRenderer extends LitElement {
   _vBarChart(block) {
     const labels = block.labels || [];
     const series = block.series || [];
-    const W = 600, H = 220, PB = 34, PT = 18;
     const all = series.flatMap((s) => s.values.map(Number));
     const yMax = Math.max(...all, 1);
-    const slot = (W - 20) / Math.max(1, labels.length);
-    const bw = Math.min(34, (slot - 8) / Math.max(1, series.length));
-    const showVals = labels.length <= 8 && series.length === 1;
-    return this._chartCard(block.title, html`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;">
-      ${[0, 1, 2].map((g) => { const y = PT + ((H - PT - PB) * g) / 2;
-        return html`<line x1="10" y1="${y}" x2="${W - 10}" y2="${y}" stroke="${GRID}" stroke-dasharray="4 4" />`; })}
-      ${labels.map((l, li) => series.map((s, si) => {
-        const v = Number(s.values[li]) || 0;
-        const h = ((H - PT - PB) * v) / yMax;
-        const x = 10 + li * slot + (slot - bw * series.length) / 2 + si * bw;
-        const c = CT[s.tone] || CT.emerald;
-        const key = li * 10 + si;
-        return html`<rect x="${x}" y="${H - PB - h}" width="${bw - 3}" height="${Math.max(1, h)}" rx="4"
-          fill="${c}" opacity="${this._hi === key || this._hi === -1 ? 1 : 0.55}"
-          @mouseenter="${() => { this._hi = key; }}" @mouseleave="${() => { this._hi = -1; }}" />${
-          (showVals || this._hi === key) ? html`<text x="${x + (bw - 3) / 2}" y="${H - PB - h - 5}" fill="#94a3b8" font-size="10" text-anchor="middle">${esc(v)}${this._hi === key && block.unit ? ' ' + esc(block.unit) : ''}</text>` : ''}`;
-      }))}
-      ${labels.map((l, li) => html`<text x="${10 + li * slot + slot / 2}" y="${H - 12}" fill="#94a3b8" font-size="10" text-anchor="middle">${esc(String(l).slice(0, 12))}</text>`)}
-    </svg>`);
+    return this._chartCard(block.title, html`<div style="display:flex; align-items:flex-end; gap:6px;">
+      ${labels.map((l, li) => {
+        const v = Number(series[0]?.values[li]) || 0;
+        const hPx = Math.max(3, Math.round((v / yMax) * 140));
+        return html`<div style="flex:1; display:flex; flex-direction:column; align-items:center; gap:3px; min-width:0;">
+          <div style="font-size:0.62rem; color:#94a3b8;">${esc(v)}</div>
+          <div title="${esc(String(l))}" style="width:100%; max-width:34px; height:${hPx}px; border-radius:4px 4px 0 0; background:${CT[series[0]?.tone] || CT.emerald};"></div>
+          <div style="font-size:0.62rem; color:#94a3b8; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%;">${esc(String(l).slice(0, 8))}</div>
+        </div>`;
+      })}
+    </div>`);
   }
 
   _pieChart(block) {
@@ -222,28 +213,16 @@ export class OpenUiRenderer extends LitElement {
     const tonesSame = new Set(items.map((i) => i.tone)).size === 1;
     const palette = Object.values(CT);
     items = items.map((i, idx) => ({ ...i, tone: tonesSame ? palette[idx % palette.length] : (CT[i.tone] || CT.blue) }));
-    const r = 70, C = 2 * Math.PI * r;
     let acc = 0;
-    const segs = items.map((i, idx) => {
+    const stops = items.map((i) => {
       const frac = Number(i.value) / total;
-      const seg = html`<circle cx="90" cy="90" r="${r}" fill="none" stroke="${i.tone}"
-        stroke-width="28" stroke-dasharray="${frac * C} ${C}" stroke-dashoffset="${-acc * C}"
-        transform="rotate(-90 90 90)" opacity="${this._hi === -1 || this._hi === idx ? 1 : 0.6}" />`;
-      acc += frac;
-      return seg;
-    });
-    const piePaths = items.map((i) => {
-      const frac = Number(i.value) / total;
-      const a0 = acc * 2 * Math.PI - Math.PI / 2;
-      acc += frac;
-      const a1 = acc * 2 * Math.PI - Math.PI / 2;
-      const large = frac > 0.5 ? 1 : 0;
-      return html`<path d="M 90 90 L ${90 + r * Math.cos(a0)} ${90 + r * Math.sin(a0)} A ${r} ${r} 0 ${large} 1 ${90 + r * Math.cos(a1)} ${90 + r * Math.sin(a1)} Z" fill="${i.tone}" />`;
-    });
+      const from = acc * 360; acc += frac;
+      return `${i.tone} ${from}deg ${acc * 360}deg`;
+    }).join(', ');
     return this._chartCard(block.title, html`<div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
-      <svg viewBox="0 0 180 180" style="width:150px;height:150px;flex:none;">${block.donut !== false ? segs : piePaths}
-        ${block.donut !== false ? html`<text x="90" y="94" fill="#e2e8f0" font-size="15" text-anchor="middle" font-weight="700">${total.toFixed(1)}${block.unit ? ' ' + esc(block.unit) : ''}</text>` : ''}
-      </svg>
+      <div style="width:150px;height:150px;flex:none;border-radius:50%;background:${block.donut !== false ? `conic-gradient(${stops})` : stops}; position:relative;">
+        ${block.donut !== false ? html`<div style="position:absolute; inset:22%; border-radius:50%; background:#0b1220; display:flex; align-items:center; justify-content:center; font-size:0.9rem; font-weight:700; color:#e2e8f0;">${total.toFixed(1)}</div>` : ''}
+      </div>
       <div style="display:flex; flex-direction:column; gap:4px; font-size:0.72rem;">
         ${items.map((i, idx) => html`<div style="display:flex; gap:6px; align-items:center; color:#94a3b8;"
           @mouseenter="${() => { this._hi = idx; }}" @mouseleave="${() => { this._hi = -1; }}">

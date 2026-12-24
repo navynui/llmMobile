@@ -300,6 +300,37 @@ export function formatMessage(ctx, text) {
   // -0. Strip imitated tool-call XML the model sometimes prints as text
   htmlContent = htmlContent.replace(/&lt;tool_call&gt;[\s\S]*?&lt;\/tool_call&gt;/g, '').replace(/&lt;tool_call&gt;[\s\S]*$/, '');
 
+  // -1. Auto-chart: user asked for a chart but model emitted none → build from its markdown table.
+  const lastUserMsg = [...(ctx?.messages || [])].reverse().find(m => m.role === 'user');
+  const uq = String(lastUserMsg?.content || '');
+  const want = /pie/i.test(uq) ? 'pie' : /line|trend/i.test(uq) ? 'line' : /(bar|column|graph)/i.test(uq) ? 'bar' : null;
+  if (want && !/pie_chart|vertical_bar_chart|line_chart|bar_chart|"type"\s*:\s*"chart"/.test(text)) {
+    const tbl = [];
+    for (const ln of htmlContent.split('\n')) {
+      if (/^\s*\|/.test(ln)) tbl.push(ln.trim().split('|').slice(1, -1).map(c => c.trim()));
+      else if (/^\S+(\s{2,}\S+)+$/.test(ln.trim())) tbl.push(ln.trim().split(/\s{2,}/));
+      else if (tbl.length) break;
+    }
+    const rows = tbl.filter(r => r.length && !r.every(c => /^:?-{2,}:?$/.test(c)));
+    if (rows.length >= 2) {
+      const head = rows[0], body = rows.slice(1);
+      let vIdx = -1;
+      for (let j = 1; j < head.length; j++) {
+        if (body.every(r => r[j] !== undefined && r[j] !== '' && Number.isFinite(Number(r[j])))) { vIdx = j; break; }
+      }
+      if (vIdx === -1) vIdx = head.length - 1;
+      const labels = body.map(r => r[0]).filter(Boolean);
+      const values = body.map(r => Number(r[vIdx])).filter(Number.isFinite);
+      if (labels.length && values.length && labels.length === values.length) {
+        const block = want === 'pie'
+          ? { type: 'pie_chart', title: 'Auto chart', items: labels.map((l, i) => ({ label: l, value: values[i] })) }
+          : { type: want === 'line' ? 'line_chart' : 'vertical_bar_chart', title: 'Auto chart', labels,
+              series: [{ name: head[vIdx] || 'value', values }] };
+        htmlContent += savePlaceholder(renderUiNode({ type: 'blocks', blocks: [block] }), 'OPENUI');
+      }
+    }
+  }
+
   // 0. OpenUI blocks — validate; render component or strip (Markdown fallback).
   // Lenient extraction mirrors the backend: ```ui first, then ```json / bare
   // fences whose body parses to a UI signature ({blocks:[...]} or component tree).
