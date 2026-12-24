@@ -223,7 +223,17 @@ function validateUiNode(node, depth = 0) {
     if (!Array.isArray(node.blocks)) throw new Error('bad blocks');
     const known = ['kpi_row', 'data_table', 'comparison_card', 'tabs', 'bar_chart',
                    'line_chart', 'vertical_bar_chart', 'pie_chart'];
-    node.blocks = node.blocks.filter(b => b && typeof b === 'object' && known.includes(b.type));
+    node.blocks = node.blocks
+      .filter(b => b && typeof b === 'object' && known.includes(b.type))
+      .map(b => {
+        if (b.type === 'data_table' && Array.isArray(b.columns) && b.columns.every(c => typeof c === 'string')) {
+          const keys = b.columns.map((c, i) => (String(c).trim().toLowerCase().replace(/\s+/g, '_')) || ('c' + i));
+          const rows = Array.isArray(b.rows) && b.rows.every(r => Array.isArray(r))
+            ? b.rows.map(r => Object.fromEntries(keys.map((k, j) => [k, r[j]]))) : b.rows;
+          return { ...b, columns: keys.map((k, i) => ({ key: k, label: b.columns[i] })), rows };
+        }
+        return b;
+      });
     if (!node.blocks.length) throw new Error('no valid blocks');
     return node;
   }

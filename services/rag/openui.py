@@ -144,6 +144,19 @@ def _normalize_chart_obj(obj):
             "labels": labels, "series": [{"name": title or "value", "values": values}]}]}
 
 
+def _normalize_table(b):
+    """columns-as-strings + rows-as-arrays → object rows keyed by column keys."""
+    cols = b.get("columns")
+    if isinstance(cols, list) and cols and all(isinstance(c, str) for c in cols):
+        keys = [c.strip().lower().replace(" ", "_") or f"c{i}" for i, c in enumerate(cols)]
+        b = dict(b)
+        b["columns"] = [{"key": k, "label": c} for k, c in zip(keys, cols)]
+        rows = b.get("rows")
+        if isinstance(rows, list) and rows and all(isinstance(r, list) for r in rows):
+            b["rows"] = [dict(zip(keys, r)) for r in rows]
+    return b
+
+
 def _validate_blocks(obj) -> list:
     """Per-block validation: keep valid blocks, silently drop malformed ones."""
     if not isinstance(obj, dict) or obj.get("type") != "blocks":
@@ -160,7 +173,7 @@ def _validate_blocks(obj) -> list:
             continue  # unknown block type — drop
         try:
             if check(b):
-                kept.append(b)
+                kept.append(_normalize_table(b))
         except Exception:
             continue
     if not kept:
