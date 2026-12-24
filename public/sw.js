@@ -1,4 +1,4 @@
-const CACHE_NAME = 'llm-mobile-v26';
+const CACHE_NAME = 'llm-mobile-v27';
 const ASSETS = [
   '/',
   '/index.html',

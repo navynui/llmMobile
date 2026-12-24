@@ -201,6 +201,18 @@ function esc(s) {
 function validateUiNode(node, depth = 0) {
   if (depth > 6) throw new Error('too deep');
   if (typeof node !== 'object' || node === null || Array.isArray(node)) throw new Error('node must be object');
+  // loose Chart component variant → blocks
+  const ct = String(node.chart_type || '').toLowerCase();
+  if (String(node.component || node.type || '').toLowerCase() === 'chart' &&
+      ['pie', 'line', 'bar', 'column', 'vertical'].includes(ct) && Array.isArray(node.data) && node.data.length) {
+    const pairs = node.data.filter((d) => d && typeof d === 'object')
+      .map((d) => [String(d.label ?? ''), Number(d.value ?? 0)]);
+    if (ct === 'pie') node = { type: 'blocks', blocks: [{ type: 'pie_chart', title: node.title, items: pairs.map(([label, value]) => ({ label, value })) }] };
+    else {
+      const btype = ct === 'line' ? 'line_chart' : 'vertical_bar_chart';
+      node = { type: 'blocks', blocks: [{ type: btype, title: node.title, labels: pairs.map((p) => p[0]), series: [{ name: node.title || 'value', values: pairs.map((p) => p[1]) }] }] };
+    }
+  }
   if (Array.isArray(node.blocks) && typeof node.type !== 'string') node.type = 'blocks';
   const KNOWN_BLOCKS = ['kpi_row', 'data_table', 'comparison_card', 'tabs', 'bar_chart',
                         'line_chart', 'vertical_bar_chart', 'pie_chart'];

@@ -121,6 +121,29 @@ _BLOCK_CHECKS = {
 }
 
 
+def _normalize_chart_obj(obj):
+    """Map loose 'Chart' component variants (component/chart_type/data[]) to blocks."""
+    if not isinstance(obj, dict):
+        return obj
+    ct = str(obj.get("chart_type") or "").lower()
+    comp = str(obj.get("component") or obj.get("type") or "").lower()
+    data = obj.get("data")
+    if comp not in ("chart",) or ct not in ("pie", "line", "bar", "column", "vertical") \
+            or not isinstance(data, list) or not data:
+        return obj
+    pairs = [(str(d.get("label", "")), float(d.get("value", 0)))
+             for d in data if isinstance(d, dict)]
+    title = obj.get("title")
+    if ct == "pie":
+        return {"type": "blocks", "blocks": [{"type": "pie_chart", "title": title,
+                "items": [{"label": l, "value": v} for l, v in pairs]}]}
+    labels = [l for l, _ in pairs]
+    values = [v for _, v in pairs]
+    btype = "line_chart" if ct == "line" else "vertical_bar_chart"
+    return {"type": "blocks", "blocks": [{"type": btype, "title": title,
+            "labels": labels, "series": [{"name": title or "value", "values": values}]}]}
+
+
 def _validate_blocks(obj) -> list:
     """Per-block validation: keep valid blocks, silently drop malformed ones."""
     if not isinstance(obj, dict) or obj.get("type") != "blocks":
@@ -161,6 +184,7 @@ def parse_ui_response(text: str) -> dict:
     while raw is not None:
         try:
             obj = json.loads(raw)
+            obj = _normalize_chart_obj(obj)
             if isinstance(obj, dict) and (obj.get("type") == "blocks" or isinstance(obj.get("blocks"), list)):
                 obj.setdefault("type", "blocks")
                 candidate = {"type": "blocks", "blocks": _validate_blocks(obj)}
