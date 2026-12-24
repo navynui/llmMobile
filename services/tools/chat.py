@@ -86,6 +86,24 @@ async def _llama_chat_completion(
         return resp.json()
 
 
+async def _stream_final_guarded(messages, server_url, model, buf):
+    """Stream final answer; if the streamed text was pure imitated tool-XML
+    (probe was clean, stream re-sampled into fake syntax), correct and re-stream."""
+    async for chunk in _stream_final_response(messages, server_url, model=model):
+        yield chunk
+        _acc_sse(buf, chunk)
+    raw = "".join(buf)
+    if re.search(r"(?:<|&lt;)/?tool_call", raw):
+        cleaned = re.sub(r"(?:<|&lt;)tool_call(?:>|&gt;)[\s\S]*?(?:&lt;|<)/tool_call(?:>|&gt;)", "", raw)
+        cleaned = re.sub(r"(?:<|&lt;)tool_call(?:>|&gt;)[\s\S]*$", "", cleaned).strip()
+        if not cleaned:
+            messages.append({"role": "user", "content":
+                "Do not print tool-call syntax. Answer in prose using the gathered data."})
+            async for chunk in _stream_final_response(messages, server_url, model=model):
+                yield chunk
+                _acc_sse(buf, chunk)
+
+
 async def _stream_final_response(
     messages: list,
     server_url: str,
@@ -288,13 +306,10 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                     #    This preserves reasoning_content and gives the user
                     #    immediate feedback instead of a single delayed blob.
                     buf: list[str] = []
-                    async for chunk in _stream_final_response(
-                        messages,
-                        server_url,
-                        model=data.get("model", "default"),
+                    async for chunk in _stream_final_guarded(
+                        messages, server_url, model=data.get("model", "default"), buf=buf,
                     ):
                         yield chunk
-                        _acc_sse(buf, chunk)
                     if rag_active and last_user:
                         _maybe_cache(last_user, "".join(buf), tool_history_msgs, messages)
                 else:
@@ -369,11 +384,10 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                         f"{str(m.get('content', ''))[:2000]}"
                     )})
             buf: list[str] = []
-            async for chunk in _stream_final_response(
-                digest, server_url, model=data.get("model", "default"),
+            async for chunk in _stream_final_guarded(
+                digest, server_url, model=data.get("model", "default"), buf=buf,
             ):
                 yield chunk
-                _acc_sse(buf, chunk)
             if rag_active and last_user:
                 _maybe_cache(last_user, "".join(buf), tool_history_msgs, messages)
         else:
