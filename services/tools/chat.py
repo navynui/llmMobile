@@ -102,13 +102,18 @@ async def _stream_final_guarded(messages, server_url, model, buf, want_chart=Fal
             async for chunk in _stream_final_response(messages, server_url, model=model):
                 yield chunk
                 _acc_sse(buf, chunk)
-    if want_chart and "```ui" not in raw and not re.search(r"^\s*\|", raw, re.M):
-        messages.append({"role": "user", "content":
-            "The user asked for a chart. Emit one ```ui data_table block (columns "
-            "Model/Score) containing every row you cited above."})
-        async for chunk in _stream_final_response(messages, server_url, model=model):
-            yield chunk
-            _acc_sse(buf, chunk)
+    if want_chart:
+        for _ in range(2):
+            raw = "".join(buf)
+            if "```ui" in raw or re.search(r"^\s*\|", raw, re.M):
+                break
+            messages.append({"role": "user", "content":
+                "The user asked for a chart and you returned prose only. Your next reply MUST "
+                "begin with a ```ui fence containing a data_table block (columns Model/Score) "
+                "with every row you cited, then nothing else."})
+            async for chunk in _stream_final_response(messages, server_url, model=model):
+                yield chunk
+                _acc_sse(buf, chunk)
 
 
 async def _stream_final_response(
@@ -223,7 +228,8 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
             if m.get("role") == "user" and isinstance(m.get("content"), str):
                 last_user = m["content"]
                 break
-        hit = qa_cache.lookup(last_user, bypass=bypass_cache)
+        _chart_ask = bool(re.search(r"pie|bar|column|line|chart", last_user or "", re.I))
+        hit = qa_cache.lookup(last_user, bypass=bypass_cache or _chart_ask)
         if hit and stream:
             import time as _time
             t0 = _time.monotonic()

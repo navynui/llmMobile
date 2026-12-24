@@ -304,7 +304,7 @@ export function formatMessage(ctx, text) {
   const lastUserMsg = [...(ctx?.messages || [])].reverse().find(m => m.role === 'user');
   const uq = String(lastUserMsg?.content || '');
   const want = /pie/i.test(uq) ? 'pie' : /line|trend/i.test(uq) ? 'line' : /(bar|column|graph)/i.test(uq) ? 'bar' : null;
-  if (want && !/pie_chart|vertical_bar_chart|line_chart|bar_chart|"type"\s*:\s*"chart"/.test(text)) {
+  if (want && !/```[\s\S]*?"type"\s*:\s*"(pie_chart|vertical_bar_chart|line_chart|bar_chart)"[\s\S]*?```/.test(text)) {
     let rows = null, head = null;
     const fm = htmlContent.match(/```(?:ui|json)?\s*([\s\S]*?)```/);
     if (fm) {
