@@ -1,34 +1,21 @@
-# TODO: OpenUI Inline SVG Charts
+# TODO: OpenUI Charts & RAG Chat Hardening
 
-Spec: `openui_inline_svg_charts_spec_for_llm_mobile.md`. Previous TODO (RAG speed + Q&A cache) completed and wiped — see git history.
+Specs: `openui_inline_svg_charts_spec_for_llm_mobile.md`, plus post-spec reliability work shipped 2026-12-24 (v23 → v38). Previous TODOs (RAG speed + Q&A cache, visual polish) completed and wiped — see git history.
 
-**Reality check vs spec names:** there is no `openui_adapter.py` — backend validation lives in `services/rag/openui.py` (lambda `_BLOCK_CHECKS`, not Pydantic); Lit renderer is `src/components/openui-renderer.js` (tone map already there: emerald/blue/amber/purple/neutral).
+**Reality check vs spec names:** there is no `openui_adapter.py` — backend validation lives in `services/rag/openui.py` (lambda `_BLOCK_CHECKS`, not Pydantic); Lit renderer is `src/components/openui-renderer.js`. SVG rendering was later replaced by pure CSS for `vertical_bar_chart` (div bars) and `pie_chart` (conic-gradient donut) after browser screenshots showed SVG blocks invisible in the user's browser; `line_chart` remains SVG.
 
----
+## Spec phases — all ✅
+- [x] Backend schema: line/vertical_bar/pie checks in `_BLOCK_CHECKS` + client known-blocks.
+- [x] Lit rendering (now CSS for vbar/pie; SVG line), hover states, legends, gridlines.
+- [x] System-prompt chart rules (`services/tools/registry.py`).
+- [x] Verification incl. per-block degradation unit tests (66 passed).
 
-## Phase 1 — Agent Inspection (read-only first) ✅
-- [x] Confirm backend block-validation path (`services/rag/openui.py::_validate_blocks`).
-- [x] Confirm Lit renderer switch (`openui-renderer.js::_renderBlock`) + existing tone constants.
-- [x] Confirm chat bubble already dedupes headers (mode pill once) — no duplicate "OpenUI" labels.
+## Post-spec hardening — all ✅
+- [x] Auto-chart: chart-requested answers with no chart block get one built client-side from markdown/space-aligned/fenced tables (v29–v37).
+- [x] Loose-shape normalization: positional data_table + `data[]` charts → canonical keys, client + backend (v28, v38).
+- [x] Chart queries bypass Q&A cache; correction round retries until a table fence exists (v36+).
+- [x] Final-stream guard: pure imitated tool-XML re-streamed as corrected prose.
+- [x] Assistant bubbles full width; `demo` command renders every block from live ranking data.
 
-## Phase 2 — Backend Schema Extension (`services/rag/openui.py`) ✅
-- [x] `line_chart`: title?, labels[], series[{name, values[], tone}], unit?, area? — reject if labels empty or any `len(values) != len(labels)`.
-- [x] `vertical_bar_chart`: same shape/rules; single + grouped series.
-- [x] `pie_chart`: donut? (default true), items[{label, value, tone}], unit? — reject if items empty or sum ≤ 0; auto-assign distinct tones when all identical.
-- [x] Register all three in `_BLOCK_CHECKS` / known-blocks list (backend + client `_formatting.js`).
-
-## Phase 3 — Lit Inline SVG Rendering (`openui-renderer.js`) ✅
-- [x] Shared: same single-border dark card; gridlines `rgba(255,255,255,0.08)` dashed; 11px muted labels, tabular-nums; `@state()` hover tooltip/highlight (zero deps).
-- [x] `line_chart`: viewBox 600×220, polylines + points, area gradient fill (single series), legend row when multi-series.
-- [x] `vertical_bar_chart`: slot-divided grouped bars, rounded tops rx=4, value labels when ≤8 labels single-series, hover opacity.
-- [x] `pie_chart`: viewBox 180×180, stroke-dasharray donut (stroke-width 28, centered total) or arc-path pie; legend with dot + value + %.
-
-## Phase 4 — System Prompt Chart Rules (`services/tools/registry.py`) ✅
-- [x] line_chart → trends over time; vertical_bar_chart → discrete comparisons 2–10 items; pie_chart → part-to-whole only (≤6 slices); horizontal bar_chart for long labels; flat arrays, equal lengths.
-
-## Phase 5 — Verification ✅
-- [x] Line chart prompt → polyline + gradient + gridlines + hover.
-- [x] Vertical bar prompt → rounded bars, labels, units.
-- [x] Donut prompt → ring + centered total + %-legend.
-- [x] Multi-block: kpi_row + line_chart in one bubble, no duplicate headers.
-- [x] Fallback: mismatched lengths degrade only that block (unit test).
+## Open items
+- none.
