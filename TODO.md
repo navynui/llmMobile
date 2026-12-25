@@ -77,7 +77,7 @@ Inspection of the current custom JSON OpenUI stack (`services/rag/openui.py`, `s
 
 ### Phase 5: Testing, Verification & Build Discipline
 - [x] Expanded `tests/test_rag.py` (chart intent false positives, loose `Chart` + `` ```json `` fence, formatted numbers, invalid chart rejection).
-- [ ] Add frontend unit tests (jsdom script for `formatMessage()` double-escape, multi-fence, paired `m.prompt`, streaming skip, formatted numbers).
+- [x] Add frontend unit tests (jsdom script for `formatMessage()` double-escape, multi-fence, paired `m.prompt`, streaming skip, formatted numbers).
 - [ ] Manual browser check in Chrome & Firefox on Linux (`demo` command + live RAG chart queries on benchmark & CMMS DBs), then rebuild Docker container (`/home/nui/llmaCPP`).
 
 ---
