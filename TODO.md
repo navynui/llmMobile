@@ -71,14 +71,19 @@ Inspection of the current custom JSON OpenUI stack (`services/rag/openui.py`, `s
 
 ### Phase 4: Rendering Engine & OpenUI Modernization
 - [x] **Option B chosen & implemented:** `<openui-renderer>` charts now use bundled **`chart.js` `^4.5.1`** (zero new deps, crisp on Chrome & Firefox on Linux, same simple flat JSON schema for models).
-- [ ] **Option C — Pilot `@openuidev/lang-core` `v1.3.1` (OpenUI Lang 1.0+) with Lit** *(planned follow-up evaluation)*:
-  - Benchmark OpenUI Lang vs JSON side-by-side on ~10 real RAG/chart prompts on Strata (`Qwen4-35B-A3B`) and primary GGUF models before committing to a protocol migration.
-  - Evaluate `createLibrary(...)` + `generateSystemPrompt` + `createStreamingParser` mapped to our Chart.js-backed Lit components, plus `$variables` interactive controls & `@functions`.
+- [x] **Option C evaluated — stay on JSON ` ```ui ` for now** (`docs/openui_lang_vs_json_eval.md`, 2026-12-25; `@openuidev/lang-core` `v1.4.2`):
+  - Benchmarked Lang vs JSON side-by-side on **Strata Swift Qwen4** (`swift-qwen4-35b-a3b-gsq-rco-iq3_xxs`, `reasoning_effort=low`) using the real RAG tool loop: 11 real prompts covering all 7 block types + OKF Markdown + follow-up donut, at temp 0.2 and temp 1.0.
+  - **Accuracy is a tie at temp 0.2 (11/11 both); at temp 1.0 JSON 10/11 vs Lang 9/11.** Failure modes: Lang rejected string chart values (`"97"`) via strict Zod `z.number()` and an object-shaped `series`; JSON only failed on imitated `<tool_call>` XML (already covered by the production retry guard) plus one multi-fence case the frontend renders.
+  - **Lang costs ~58% more prompt tokens per API call** (generated prompt 6,674 chars vs JSON's 1,733, re-sent every tool round): +50–77% total prompt tokens and +14–27% wall time. Output-token savings did **not** materialise (completion tokens +5.9% overall; Qwen4 added extra `KpiRow`/`tone` fields).
+  - JSON's tolerant validator already handles numeric-string coercion, loose shapes and multi-fence output; a Lang integration would need `z.coerce.number()` + parser-error feedback retries just to reach parity. Lang's streaming parser / `$variables` / `@functions` / `Query` remain relevant only if interactive UI becomes a requirement.
+  - Follow-up noted: align backend `parse_ui_response()` (keeps only the last valid fence) with the frontend renderer (renders all fences).
+  - Not yet benchmarked on smaller primary GGUF models — revisit Option C only if they show worse JSON adherence or interactive controls are wanted.
 
 ### Phase 5: Testing, Verification & Build Discipline
 - [x] Expanded `tests/test_rag.py` (chart intent false positives, loose `Chart` + `` ```json `` fence, formatted numbers, invalid chart rejection).
 - [x] Add frontend unit tests (jsdom script for `formatMessage()` double-escape, multi-fence, paired `m.prompt`, streaming skip, formatted numbers).
-- [ ] Manual browser check in Chrome & Firefox on Linux (`demo` command + live RAG chart queries on benchmark & CMMS DBs), then rebuild Docker container (`/home/nui/llmaCPP`).
+- [x] Manual browser check in Chrome & Firefox on Linux — `demo` verified visually OK on both (2026-12-25, manual run).
+- [ ] Rebuild Docker container (`/home/nui/llmaCPP`) if not already done after the v39/v40 frontend changes.
 
 ---
 
@@ -119,7 +124,7 @@ This repo currently uses a **custom JSON ` ```ui ` block protocol** — *not* th
 
 ### Fit / Tradeoff Guidance for `llmMobile`
 - **Do NOT pull in `@openuidev/react-ui` / `@openuidev/react-lang`** — unnecessary React runtime alongside Lit.
-- **Do consider `@openuidev/lang-core` + `zod` + existing `chart.js`** (Option C) *after* testing OpenUI Lang generation accuracy with our actual local models (small GGUFs + Qwen4-35B-A3B on Strata), since small quantized models sometimes perform better with whichever format matches their training distribution — benchmark both JSON and OpenUI Lang side-by-side on 10 real RAG/chart prompts before migrating.
+- **Do consider `@openuidev/lang-core` + `zod` + existing `chart.js`** (Option C) only if interactive controls are needed; evaluation on 2026-12-25 (see `docs/openui_lang_vs_json_eval.md`) found accuracy parity on Qwen4-35B-A3B at temp 0.2 but ~58% higher prompt tokens per call and +14–27% wall time from the larger generated prompt. Re-test on smaller primary GGUFs only if JSON adherence proves to be a problem.
 - **Short-term win:** Ship Phases 1–3 first to fix broken rendering, false triggers, and missing prompt schemas immediately; use `chart.js` (Option B) if SVG/CSS rendering still misbehaves; then run the `@openuidev/lang-core` spike as a clean Phase 4 evaluation.
 
 ## Decisions to Confirm Before Implementation
