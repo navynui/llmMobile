@@ -15,6 +15,7 @@ export {
   formatTableCell,
   parseMarkdownTable,
   formatMessage,
+  detectChartIntent,
   extractPrompts,
   promptGenerateImage,
 } from './_formatting.js';

@@ -86,9 +86,65 @@ async def _llama_chat_completion(
         return resp.json()
 
 
-async def _stream_final_guarded(messages, server_url, model, buf, want_chart=False):
-    """Stream final answer; if the streamed text was pure imitated tool-XML
-    (probe was clean, stream re-sampled into fake syntax), correct and re-stream."""
+_CHART_RETRY_TEMPLATES = {
+    "pie": (
+        '{"type":"blocks","blocks":[{"type":"pie_chart","title":"...","donut":true,'
+        '"items":[{"label":"...","value":12}]}]}'
+    ),
+    "line": (
+        '{"type":"blocks","blocks":[{"type":"line_chart","title":"...","labels":["t1","t2"],'
+        '"series":[{"name":"...","values":[1,2]}]}]}'
+    ),
+    "bar": (
+        '{"type":"blocks","blocks":[{"type":"bar_chart","title":"...","unit":"...",'
+        '"items":[{"label":"...","value":12}]}]}'
+    ),
+}
+
+
+async def _fetch_chart_block_retry(messages: list, server_url: str, model: str | None, chart_kind: str) -> str | None:
+    """Ask the model for ONLY a valid ```ui chart block matching the gathered data.
+
+    Returns a canonical fenced ```ui block string if validation passes, else None.
+    """
+    from services.rag import openui
+
+    example = _CHART_RETRY_TEMPLATES.get(chart_kind, _CHART_RETRY_TEMPLATES["bar"])
+    retry_msgs = list(messages)
+    for _ in range(2):
+        retry_msgs.append({
+            "role": "user",
+            "content": (
+                f"Reply with ONLY a single ```ui fenced JSON {chart_kind} chart block "
+                "using the exact labels and numeric values you already gathered (no prose, "
+                "no tool calls). Follow this exact schema:\n"
+                f"```ui\n{example}\n```"
+            ),
+        })
+        try:
+            res = await _llama_chat_completion(
+                retry_msgs, None, server_url, model=model, stream=False
+            )
+            content = (res.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+        except Exception:
+            return None
+        if not content:
+            continue
+        parsed = openui.parse_ui_response(content)
+        if parsed["mode"] == "openui" and openui.has_valid_chart_block(content):
+            return "```ui\n" + json.dumps(parsed["payload"]) + "\n```"
+        retry_msgs.append({"role": "assistant", "content": content})
+    return None
+
+
+async def _stream_final_guarded(messages, server_url, model, buf, chart_kind: str | None = None):
+    """Stream final answer with two post-stream guards:
+    1. Pure imitated tool-XML → emit replace_content and re-stream clean prose.
+    2. Chart requested but no valid chart block emitted → retry non-streaming for a
+       canonical ```ui chart block matching the actual data and append it cleanly.
+    """
+    from services.rag import openui
+
     async for chunk in _stream_final_response(messages, server_url, model=model):
         yield chunk
         _acc_sse(buf, chunk)
@@ -97,23 +153,27 @@ async def _stream_final_guarded(messages, server_url, model, buf, want_chart=Fal
         cleaned = re.sub(r"(?:<|&lt;)tool_call(?:>|&gt;)[\s\S]*?(?:&lt;|<)/tool_call(?:>|&gt;)", "", raw)
         cleaned = re.sub(r"(?:<|&lt;)tool_call(?:>|&gt;)[\s\S]*$", "", cleaned).strip()
         if not cleaned:
-            messages.append({"role": "user", "content":
-                "Do not print tool-call syntax. Answer in prose using the gathered data."})
+            buf.clear()
+            yield _sse_replace_content()
+            messages = list(messages) + [{
+                "role": "user",
+                "content": "Do not print tool-call syntax. Answer directly using the gathered data.",
+            }]
             async for chunk in _stream_final_response(messages, server_url, model=model):
                 yield chunk
                 _acc_sse(buf, chunk)
-    if want_chart:
-        for _ in range(2):
             raw = "".join(buf)
-            if "```ui" in raw or re.search(r"^\s*\|", raw, re.M):
-                break
-            messages.append({"role": "user", "content":
-                "The user asked for a chart and you returned prose only. Your next reply MUST "
-                "begin with a ```ui fence containing a data_table block (columns Model/Score) "
-                "with every row you cited, then nothing else."})
-            async for chunk in _stream_final_response(messages, server_url, model=model):
-                yield chunk
-                _acc_sse(buf, chunk)
+    if chart_kind and not openui.has_valid_chart_block(raw):
+        yield b": retrying chart block\n\n"
+        chart_msgs = list(messages)
+        if raw.strip():
+            chart_msgs.append({"role": "assistant", "content": raw})
+        chart_fence = await _fetch_chart_block_retry(chart_msgs, server_url, model, chart_kind)
+        if chart_fence:
+            prefix = "\n\n" if raw.strip() else ""
+            block_text = f"{prefix}{chart_fence}\n"
+            buf.append(block_text)
+            yield _sse_delta(block_text, None)
 
 
 async def _stream_final_response(
@@ -221,15 +281,16 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
 
     # ── Q&A cache (RAG turns only): exact/near match → replay saved answer ──
     bypass_cache = bool(data.get("bypass_cache"))
+    last_user = ""
+    chart_kind = None
     if rag_active:
-        from services.rag import qa_cache
-        last_user = ""
+        from services.rag import qa_cache, openui
         for m in reversed(messages):
             if m.get("role") == "user" and isinstance(m.get("content"), str):
                 last_user = m["content"]
                 break
-        _chart_ask = bool(re.search(r"pie|bar|column|line|chart", last_user or "", re.I))
-        hit = qa_cache.lookup(last_user, bypass=bypass_cache or _chart_ask)
+        chart_kind = openui.detect_chart_intent(last_user)
+        hit = qa_cache.lookup(last_user, bypass=bypass_cache or bool(chart_kind))
         if hit and stream:
             import time as _time
             t0 = _time.monotonic()
@@ -321,7 +382,7 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                     buf: list[str] = []
                     async for chunk in _stream_final_guarded(
                         messages, server_url, model=data.get("model", "default"), buf=buf,
-                        want_chart=bool(last_user and re.search(r"pie|bar|column|line|chart", last_user, re.I)),
+                        chart_kind=chart_kind,
                     ):
                         yield chunk
                     if rag_active and last_user:
@@ -400,7 +461,7 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
             buf: list[str] = []
             async for chunk in _stream_final_guarded(
                 digest, server_url, model=data.get("model", "default"), buf=buf,
-                want_chart=bool(last_user and re.search(r"pie|bar|column|line|chart", last_user, re.I)),
+                chart_kind=chart_kind,
             ):
                 yield chunk
             if rag_active and last_user:
@@ -439,6 +500,8 @@ def _maybe_cache(query: str, text: str, tool_history: list, messages: list) -> N
         return  # never cache context-refusals
     try:
         from services.rag import qa_cache, openui
+        if openui.detect_chart_intent(query) and not openui.has_valid_chart_block(text):
+            return  # never cache prose-only answers to explicit chart asks
         mode = openui.parse_ui_response(text)["mode"]
         tool_calls_json = json.dumps([
             {"name": tc.get("function", {}).get("name"),
@@ -495,6 +558,11 @@ def _sse_tool_call(tc_id: str, func_name: str, raw_args: str) -> bytes:
 def _sse_tool_result() -> bytes:
     """Custom SSE event signalling tool execution is complete."""
     return f"data: {json.dumps({'type': 'tool_result_done'})}\n\n".encode()
+
+
+def _sse_replace_content() -> bytes:
+    """Tell frontend to clear the current assistant bubble before a replacement stream."""
+    return f"data: {json.dumps({'type': 'replace_content'})}\n\n".encode()
 
 
 def _sse_error(msg: str) -> bytes:

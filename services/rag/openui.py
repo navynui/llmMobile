@@ -1,66 +1,156 @@
 """Hybrid Agentic RAG — OpenUI validation & graceful fallback (Phase 5).
 
 The agentic loop may emit a fenced ```ui block containing an OpenUI component
-tree. This module validates it; anything malformed is stripped and the answer
-falls back to clean Markdown, so broken JSON never reaches the user.
+tree or a ``{"type": "blocks", "blocks": [...]}`` payload. This module validates
+and normalizes it; anything malformed is stripped and the answer falls back to
+clean Markdown, so broken JSON never reaches the user.
 
-Accepted payload shape (recursive):
-    {"type": "<component>", "props"?: {..}, "children"?: [<node>, ...]}
-Depth-capped, unknown component names tolerated, props must be a JSON object.
+Also exposes ``detect_chart_intent`` and ``has_valid_chart_block`` so the chat
+orchestrator shares strict chart-intent detection and validation rules.
 """
 import json
 import logging
+import math
+import re
 
 log = logging.getLogger("rag.openui")
 
 MAX_DEPTH = 6
 
+CHART_BLOCK_TYPES = frozenset(
+    ("bar_chart", "pie_chart", "vertical_bar_chart", "line_chart")
+)
+
+_PIE_INTENT_RE = re.compile(
+    r"\b(?:pie|donut|doughnut)\s+(?:chart|graph|plot|diagram)\b"
+    r"|\b(?:as|into|with|make|draw|show|plot)\s+(?:a\s+)?(?:pie|donut|doughnut)\b",
+    re.IGNORECASE,
+)
+_LINE_INTENT_RE = re.compile(
+    r"\b(?:line|area|trend)\s+(?:chart|graph|plot|diagram)\b"
+    r"|\b(?:as|into|with|make|draw|show|plot)\s+(?:a\s+)?(?:line|area|trend)\b"
+    r"|\bplot\b.{0,40}\btrend\b",
+    re.IGNORECASE,
+)
+_BAR_INTENT_RE = re.compile(
+    r"\b(?:vertical\s+|horizontal\s+)?(?:bar|column)\s+(?:chart|graph|plot|diagram)\b"
+    r"|\b(?:as|into|with|make|draw|show|plot)\s+(?:a\s+)?(?:vertical\s+|horizontal\s+)?(?:bar|column)\b"
+    r"|\b(?:charts?|graphs?|visuali[sz]e)\b"
+    r"|\bplot\s+(?:the|a|my|all|top|each|their|these|those|this|it|score|scores|speed|latency|tok|tokens|trend|comparison)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_chart_intent(query: str) -> str | None:
+    """Return 'pie', 'line', 'bar', or None for a user message.
+
+    Uses word boundaries and chart phrasing to avoid false positives on words
+    like 'piece', 'pipeline', 'online', 'baseline', 'toolbar', 'sidebar', etc.
+    """
+    q = (query or "").strip()
+    if not q:
+        return None
+    if _PIE_INTENT_RE.search(q):
+        return "pie"
+    if _LINE_INTENT_RE.search(q):
+        return "line"
+    if _BAR_INTENT_RE.search(q):
+        return "bar"
+    return None
+
+
+def _to_float(v) -> float | None:
+    """Parse finite float from numbers or lightly formatted strings ('1,200', '85%')."""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        f = float(v)
+        return f if math.isfinite(f) else None
+    if isinstance(v, str):
+        s = v.strip().replace(",", "")
+        s = re.sub(r"^\*\*|\*\*$", "", s).strip()
+        s = re.sub(r"%$", "", s).strip()
+        if not s:
+            return None
+        try:
+            f = float(s)
+            return f if math.isfinite(f) else None
+        except ValueError:
+            return None
+    return None
+
+
+def _is_loose_chart_obj(obj) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    ct = str(obj.get("chart_type") or "").lower()
+    comp = str(obj.get("component") or obj.get("type") or "").lower()
+    data = obj.get("data")
+    return (
+        comp == "chart"
+        and ct in ("pie", "donut", "doughnut", "line", "bar", "horizontal", "column", "vertical")
+        and isinstance(data, list)
+        and bool(data)
+    )
+
+
+def _is_ui_json_obj(obj) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    if obj.get("type") == "blocks" or isinstance(obj.get("blocks"), list):
+        return True
+    if obj.get("type") in _BLOCK_CHECKS:
+        return True
+    if _is_loose_chart_obj(obj):
+        return True
+    if isinstance(obj.get("type"), str) and ("props" in obj or "children" in obj):
+        return True
+    return False
+
 
 def _extract_ui_fence(text: str) -> tuple[str, str | None]:
     """Return (text_without_first_ui_block, raw_block_or_None).
 
-    Recognizes, in priority order: ```ui fences (always UI), ```json fences
-    whose body carries a 'ui' key (stripped, markdown fallback), and bare ```
-    fences whose body parses to a component-tree signature ({type, props|children}).
+    Recognizes, in priority order:
+    1. ```` ```ui ```` fences (always UI).
+    2. ```` ```json ```` and bare ```` ``` ```` fences whose body parses to a
+       recognized UI payload (blocks, known block type, loose Chart, or
+       component tree with ``type`` + ``props``/``children``).
+    3. ```` ```json ```` fences carrying a legacy ``ui`` key (stripped only).
     """
     start = text.find("```ui")
     if start != -1:
         end = text.find("```", start + 5)
         if end == -1:
-            # Unterminated fence: strip from the opener to EOF.
             return text[:start].rstrip(), text[start + 5:]
         inner = text[start + 5:end]
         rest = text[end + 3:]
         return (text[:start].rstrip() + "\n" + rest.lstrip("\n")), inner
 
-    start = text.find("```json")
-    if start != -1:
-        end = text.find("```", start + 7)
-        inner = text[start + 7:end] if end != -1 else text[start + 7:]
-        try:
-            obj = json.loads(inner)
-        except (json.JSONDecodeError, ValueError):
-            obj = None
-        if isinstance(obj, dict) and "ui" in obj:
-            rest = text[end + 3:] if end != -1 else ""
-            return (text[:start].rstrip() + "\n" + rest.lstrip("\n")), None
-
-    # Bare fences: accept only component-tree-shaped JSON bodies.
     pos = 0
     while True:
         start = text.find("```", pos)
         if start == -1:
             return text, None
+        # Skip the optional language tag line (e.g., ```json\n)
         end = text.find("```", start + 3)
-        inner = text[start + 3:end] if end != -1 else text[start + 3:]
+        raw_section = text[start + 3:end] if end != -1 else text[start + 3:]
         pos = (end + 3) if end != -1 else len(text)
+        nl = raw_section.find("\n")
+        lang = raw_section[:nl].strip().lower() if nl != -1 else ""
+        if lang not in ("", "json", "openui"):
+            continue
+        inner = raw_section[nl + 1:] if nl != -1 else raw_section
         try:
             obj = json.loads(inner)
         except (json.JSONDecodeError, ValueError):
             continue
-        if isinstance(obj, dict) and isinstance(obj.get("type"), str) and ("props" in obj or "children" in obj):
+        if _is_ui_json_obj(obj):
             rest = text[end + 3:] if end != -1 else ""
             return (text[:start].rstrip() + "\n" + rest.lstrip("\n")), inner
+        if lang == "json" and isinstance(obj, dict) and "ui" in obj:
+            rest = text[end + 3:] if end != -1 else ""
+            return (text[:start].rstrip() + "\n" + rest.lstrip("\n")), None
 
 
 def _validate_node(node, depth: int = 0):
@@ -85,25 +175,51 @@ def _validate_node(node, depth: int = 0):
 
 def _chart_shape_ok(b) -> bool:
     """line_chart / vertical_bar_chart: labels non-empty; every series' values
-    length matches labels (flat-array contract)."""
+    length matches labels and contains finite numbers (flat-array contract)."""
     labels = b.get("labels")
     series = b.get("series")
     if not isinstance(labels, list) or not labels:
         return False
     if not isinstance(series, list) or not series:
         return False
-    return all(isinstance(s, dict) and isinstance(s.get("values"), list)
-               and len(s["values"]) == len(labels) for s in series)
+    for s in series:
+        if not isinstance(s, dict) or not isinstance(s.get("values"), list):
+            return False
+        if len(s["values"]) != len(labels):
+            return False
+        if not all(_to_float(v) is not None for v in s["values"]):
+            return False
+    return True
 
 
 def _pie_ok(b) -> bool:
     items = b.get("items")
     if not isinstance(items, list) or not items:
         return False
-    try:
-        return sum(float(i.get("value", 0)) for i in items if isinstance(i, dict)) > 0
-    except (TypeError, ValueError):
+    total = 0.0
+    valid = 0
+    for i in items:
+        if not isinstance(i, dict):
+            continue
+        val = _to_float(i.get("value"))
+        if val is None or val <= 0:
+            continue
+        total += val
+        valid += 1
+    return valid > 0 and total > 0
+
+
+def _bar_ok(b) -> bool:
+    items = b.get("items")
+    if not isinstance(items, list) or not items:
         return False
+    valid = 0
+    for i in items:
+        if not isinstance(i, dict):
+            continue
+        if _to_float(i.get("value")) is not None:
+            valid += 1
+    return valid > 0
 
 
 def _chart_items(data):
@@ -111,42 +227,75 @@ def _chart_items(data):
     for d in data or []:
         if isinstance(d, dict):
             label = d.get("label") or d.get("name") or d.get("category")
-            value = d.get("value", d.get("val", d.get("count")))
+            raw_val = d.get("value", d.get("val", d.get("count")))
+            tone = d.get("tone")
         elif isinstance(d, (list, tuple)) and len(d) >= 2:
-            label, value = d[0], d[1]
+            label, raw_val, tone = d[0], d[1], None
         else:
             continue
-        if label is None or value is None:
+        val = _to_float(raw_val)
+        if label is None or val is None:
             continue
-        out.append({"label": str(label), "value": float(value)})
+        item = {"label": str(label), "value": val}
+        if isinstance(tone, str) and tone.strip():
+            item["tone"] = tone.strip()
+        out.append(item)
     return out
 
 
 def _normalize_chart(b):
-    """Loose chart shapes: data[] → items / labels+series."""
+    """Loose chart shapes: data[] → items / labels+series; coerce numeric strings."""
     t = b.get("type")
-    if t not in ("bar_chart", "pie_chart", "vertical_bar_chart", "line_chart"):
+    if t not in CHART_BLOCK_TYPES:
         return b
     data = b.get("data") or b.get("values") or b.get("points")
-    if not isinstance(data, list) or not data:
-        return b
-    items = _chart_items(data)
-    if not items:
-        return b
-    if t in ("bar_chart", "pie_chart"):
-        if not (isinstance(b.get("items"), list) and b["items"]):
-            b = dict(b); b["items"] = items
-    else:
-        if not (isinstance(b.get("labels"), list) and isinstance(b.get("series"), list)):
-            b = dict(b)
-            b["labels"] = [i["label"] for i in items]
-            b.setdefault("series", [{"name": "value", "values": [i["value"] for i in items]}])
+    if isinstance(data, list) and data:
+        items = _chart_items(data)
+        if items:
+            if t in ("bar_chart", "pie_chart"):
+                if not (isinstance(b.get("items"), list) and b["items"]):
+                    b = dict(b)
+                    b["items"] = items
+            else:
+                if not (isinstance(b.get("labels"), list) and isinstance(b.get("series"), list)):
+                    b = dict(b)
+                    b["labels"] = [i["label"] for i in items]
+                    b.setdefault("series", [{"name": b.get("title") or "value", "values": [i["value"] for i in items]}])
+    # Coerce numeric strings on canonical fields so downstream renderers get clean floats.
+    if t in ("bar_chart", "pie_chart") and isinstance(b.get("items"), list):
+        clean_items = []
+        for i in b["items"]:
+            if not isinstance(i, dict):
+                continue
+            val = _to_float(i.get("value"))
+            if val is None:
+                continue
+            if t == "pie_chart" and val <= 0:
+                continue
+            clean = dict(i)
+            clean["label"] = str(i.get("label") or i.get("name") or "")
+            clean["value"] = val
+            clean_items.append(clean)
+        b = dict(b)
+        b["items"] = clean_items
+    elif t in ("line_chart", "vertical_bar_chart") and isinstance(b.get("series"), list):
+        clean_series = []
+        for s in b["series"]:
+            if not isinstance(s, dict) or not isinstance(s.get("values"), list):
+                continue
+            nums = [_to_float(v) for v in s["values"]]
+            if all(n is not None for n in nums):
+                cs = dict(s)
+                cs["values"] = nums
+                clean_series.append(cs)
+        b = dict(b)
+        b["series"] = clean_series
     return b
 
 
 _BLOCK_CHECKS = {
     "kpi_row": lambda b: isinstance(b.get("items"), list) and bool(b["items"])
-                      and all(isinstance(i, dict) for i in b["items"]),
+    and all(isinstance(i, dict) for i in b["items"]),
     "line_chart": _chart_shape_ok,
     "vertical_bar_chart": _chart_shape_ok,
     "pie_chart": _pie_ok,
@@ -154,36 +303,46 @@ _BLOCK_CHECKS = {
     "comparison_card": lambda b: isinstance(b.get("subjects"), list) and isinstance(b.get("metrics"), list),
     "tabs": lambda b: isinstance(b.get("tabs"), list) and all(
         isinstance(t, dict) and isinstance(t.get("blocks"), list) for t in b["tabs"]),
-    "bar_chart": lambda b: isinstance(b.get("items"), list) and bool(b["items"])
-                       and all(isinstance(i, dict) for i in b["items"]),
+    "bar_chart": _bar_ok,
 }
 
 
 def _normalize_chart_obj(obj):
     """Map loose 'Chart' component variants (component/chart_type/data[]) to blocks."""
-    if not isinstance(obj, dict):
+    if not _is_loose_chart_obj(obj):
         return obj
     ct = str(obj.get("chart_type") or "").lower()
-    comp = str(obj.get("component") or obj.get("type") or "").lower()
-    data = obj.get("data")
-    if comp not in ("chart",) or ct not in ("pie", "line", "bar", "column", "vertical") \
-            or not isinstance(data, list) or not data:
+    items = _chart_items(obj.get("data"))
+    if not items:
         return obj
-    pairs = [(str(d.get("label", "")), float(d.get("value", 0)))
-             for d in data if isinstance(d, dict)]
     title = obj.get("title")
-    if ct == "pie":
-        return {"type": "blocks", "blocks": [{"type": "pie_chart", "title": title,
-                "items": [{"label": l, "value": v} for l, v in pairs]}]}
-    labels = [l for l, _ in pairs]
-    values = [v for _, v in pairs]
+    unit = obj.get("unit")
+    if ct in ("pie", "donut", "doughnut"):
+        block = {"type": "pie_chart", "title": title, "donut": ct != "pie", "items": items}
+        if unit:
+            block["unit"] = unit
+        return {"type": "blocks", "blocks": [block]}
+    if ct == "horizontal":
+        block = {"type": "bar_chart", "title": title, "items": items}
+        if unit:
+            block["unit"] = unit
+        return {"type": "blocks", "blocks": [block]}
     btype = "line_chart" if ct == "line" else "vertical_bar_chart"
-    return {"type": "blocks", "blocks": [{"type": btype, "title": title,
-            "labels": labels, "series": [{"name": title or "value", "values": values}]}]}
+    block = {
+        "type": btype,
+        "title": title,
+        "labels": [i["label"] for i in items],
+        "series": [{"name": title or "value", "values": [i["value"] for i in items]}],
+    }
+    if unit:
+        block["unit"] = unit
+    return {"type": "blocks", "blocks": [block]}
 
 
 def _normalize_table(b):
     """columns-as-strings + rows-as-arrays → object rows keyed by column keys."""
+    if b.get("type") != "data_table":
+        return b
     cols = b.get("columns")
     if isinstance(cols, list) and cols and all(isinstance(c, str) for c in cols):
         keys = [c.strip().lower().replace(" ", "_") or f"c{i}" for i, c in enumerate(cols)]
@@ -208,7 +367,7 @@ def _validate_blocks(obj) -> list:
             continue
         check = _BLOCK_CHECKS.get(b.get("type"))
         if check is None:
-            continue  # unknown block type — drop
+            continue
         try:
             b = _normalize_chart(b)
             if check(b):
@@ -221,7 +380,7 @@ def _validate_blocks(obj) -> list:
 
 
 def parse_ui_response(text: str) -> dict:
-    """Validate a response that may carry a ```ui block.
+    """Validate a response that may carry one or more UI fences.
 
     Returns {"mode": "markdown"|"openui", "text": str, "payload": node|None}.
     On invalid/missing/malformed UI payload, `mode` is "markdown" and the broken
@@ -241,17 +400,27 @@ def parse_ui_response(text: str) -> dict:
                 obj.setdefault("type", "blocks")
                 candidate = {"type": "blocks", "blocks": _validate_blocks(obj)}
             elif isinstance(obj, dict) and obj.get("type") in _BLOCK_CHECKS:
-                # bare single block (model forgot the blocks wrapper) → wrap
                 candidate = {"type": "blocks", "blocks": _validate_blocks({"type": "blocks", "blocks": [obj]})}
             else:
                 candidate = _validate_node(obj)
             payload = candidate  # last valid block wins
-        except (json.JSONDecodeError, ValueError) as e:
+        except (json.JSONDecodeError, ValueError, TypeError) as e:
             log.warning("OpenUI payload invalid (%s) — falling back to Markdown", e)
         stripped, raw = _extract_ui_fence(stripped)
     if payload is None:
         return {"mode": "markdown", "text": stripped, "payload": None}
     return {"mode": "openui", "text": stripped, "payload": payload}
+
+
+def has_valid_chart_block(text: str) -> bool:
+    """Return True if text contains at least one validated OpenUI chart block."""
+    res = parse_ui_response(text)
+    if res["mode"] != "openui" or not isinstance(res["payload"], dict):
+        return False
+    blocks = res["payload"].get("blocks")
+    if not isinstance(blocks, list):
+        return False
+    return any(isinstance(b, dict) and b.get("type") in CHART_BLOCK_TYPES for b in blocks)
 
 
 if __name__ == "__main__":  # quick manual check

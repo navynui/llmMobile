@@ -106,3 +106,51 @@ def test_chart_length_mismatch_degrades_only_block():
 def test_bare_chart_block_wrapped():
     r = parse_ui_response('```ui\n{"type":"pie_chart","items":[{"label":"a","value":1}]}\n```')
     assert r["mode"] == "openui" and r["payload"]["blocks"][0]["type"] == "pie_chart"
+
+
+def test_chart_intent_detection():
+    from services.rag.openui import detect_chart_intent
+    assert detect_chart_intent("show a pie chart of categories") == "pie"
+    assert detect_chart_intent("display breakdown as a donut") == "pie"
+    assert detect_chart_intent("plot tok/s trend over time") == "line"
+    assert detect_chart_intent("line chart of latency") == "line"
+    assert detect_chart_intent("compare models in a bar chart") == "bar"
+    assert detect_chart_intent("show chart of top models") == "bar"
+    # False positives that previously triggered bogus chart retries / cache bypasses
+    for msg in [
+        "show me a piece of the config",
+        "how does the RAG pipeline work?",
+        "which models are online right now?",
+        "what is the baseline score?",
+        "give me an outline of the doc",
+        "read the guidelines",
+        "where is the toolbar button?",
+        "which column holds the score?",
+    ]:
+        assert detect_chart_intent(msg) is None, f"false positive on: {msg!r}"
+
+
+def test_openui_json_fence_and_loose_chart():
+    from services.rag.openui import has_valid_chart_block
+    raw = '```json\n{"component":"Chart","chart_type":"pie","title":"Cats","data":[{"label":"A","value":"40%"},{"label":"B","value":"bad"}]}\n```'
+    r = parse_ui_response(raw)
+    assert r["mode"] == "openui"
+    b = r["payload"]["blocks"][0]
+    assert b["type"] == "pie_chart" and b["donut"] is False and len(b["items"]) == 1
+    assert b["items"][0]["value"] == 40.0
+    assert has_valid_chart_block(raw) is True
+
+
+def test_openui_bare_blocks_and_formatted_numbers():
+    from services.rag.openui import has_valid_chart_block
+    raw = '```json\n{"type":"vertical_bar_chart","labels":["a","b"],"series":[{"name":"n","values":["1,200","85.5%"]}]}\n```'
+    r = parse_ui_response(raw)
+    assert r["mode"] == "openui"
+    assert r["payload"]["blocks"][0]["series"][0]["values"] == [1200.0, 85.5]
+    assert has_valid_chart_block(raw) is True
+
+
+def test_openui_chart_validation_rejects_bad_values():
+    from services.rag.openui import has_valid_chart_block
+    raw = '```ui\n{"type":"line_chart","labels":["a","b"],"series":[{"name":"s","values":[1,"nan"]}]}\n```'
+    assert has_valid_chart_block(raw) is False

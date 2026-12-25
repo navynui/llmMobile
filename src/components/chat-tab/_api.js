@@ -337,25 +337,38 @@ export async function sendMessage(ctx) {
   if (text.trim().toLowerCase() === 'demo' && !base64Image) {
     try {
       const data = await apiFetch('/api/benchmarks');
-      const rows = (data.benchmarks || []).filter(r => r.is_tested).slice(0, 6);
+      const rows = (data.benchmarks || []).filter(r => r.is_tested).slice(0, 8);
       const scores = rows.map(r => Number(r.avg_score ?? r.score ?? 0));
+      const tps = rows.map(r => Number(r.tokens_sec ?? 0));
       const cats = {};
-      rows.forEach(r => { const c = r.category_label || '❓'; cats[c] = (cats[c] || 0) + 1; });
+      rows.forEach(r => { const c = r.category_label || 'Other'; cats[c] = (cats[c] || 0) + 1; });
       const blocks = [
         { type: 'kpi_row', items: [
-          { label: 'Top score', value: String(scores[0] ?? '—') },
-          { label: 'Models shown', value: String(rows.length) },
-          { label: 'Tok/s (top)', value: String(rows[0]?.tokens_sec ?? '—') } ] },
-        { type: 'data_table', title: 'Top models', columns: [
+          { label: 'Top score', value: String(scores[0] ?? '—'), tone: 'emerald' },
+          { label: 'Models shown', value: String(rows.length), tone: 'blue' },
+          { label: 'Tok/s (top)', value: String(tps[0] ?? '—'), tone: 'amber' } ] },
+        { type: 'data_table', title: 'Top models (searchable & sortable)', columns: [
             { key: 'model', label: 'Model' }, { key: 'score', label: 'Score', render: 'bar' },
-            { key: 'tps', label: 'Tok/s' } ],
-          rows: rows.map(r => ({ model: r.model, score: r.avg_score ?? r.score, tps: r.tokens_sec })) },
-        { type: 'bar_chart', title: 'Scores', items: rows.map(r => ({ label: String(r.model).slice(0, 18), value: Number(r.avg_score ?? r.score ?? 0) })) },
-        { type: 'vertical_bar_chart', title: 'Score by rank', labels: rows.map((_, i) => `#${i + 1}`), series: [{ name: 'score', values: scores }] },
-        { type: 'pie_chart', title: 'Categories', items: Object.entries(cats).map(([label, value]) => ({ label, value })) },
+            { key: 'tps', label: 'Tok/s', render: 'mono' }, { key: 'cat', label: 'Category', render: 'badge' } ],
+          rows: rows.map((r, i) => ({ model: r.model, score: scores[i], tps: tps[i], cat: r.category_label || 'Other' })) },
+        { type: 'bar_chart', title: 'Scores (horizontal bar)', unit: 'pts',
+          items: rows.map((r, i) => ({ label: String(r.model).slice(0, 24), value: scores[i] })) },
+        { type: 'vertical_bar_chart', title: 'Score vs Tok/s (multi-series)',
+          labels: rows.slice(0, 6).map((_, i) => `#${i + 1}`),
+          series: [
+            { name: 'Score', values: scores.slice(0, 6), tone: 'emerald' },
+            { name: 'Tok/s', values: tps.slice(0, 6), tone: 'blue' },
+          ] },
+        { type: 'line_chart', title: 'Score & speed across rank',
+          labels: rows.map((_, i) => `#${i + 1}`),
+          series: [{ name: 'Score', values: scores, tone: 'emerald' }] },
+        { type: 'pie_chart', title: 'Categories (donut)', donut: true,
+          items: Object.entries(cats).map(([label, value]) => ({ label, value })) },
+        { type: 'pie_chart', title: 'Categories (pie)', donut: false,
+          items: Object.entries(cats).map(([label, value]) => ({ label, value })) },
         rows.length > 1 ? { type: 'comparison_card', title: 'Top 2', subjects: [rows[0].model, rows[1].model],
-          metrics: [{ label: 'Score', values: [scores[0], scores[1]], winner_index: 0 },
-                    { label: 'Tok/s', values: [rows[0]?.tokens_sec ?? 0, rows[1]?.tokens_sec ?? 0], winner_index: 0 }] } : null,
+          metrics: [{ label: 'Score', values: [scores[0], scores[1]], winner_index: scores[0] >= scores[1] ? 0 : 1 },
+                    { label: 'Tok/s', values: [tps[0], tps[1]], winner_index: tps[0] >= tps[1] ? 0 : 1 }] } : null,
       ].filter(Boolean);
       ctx.messages = [...ctx.messages, { role: 'user', content: text },
         { role: 'assistant', content: '```ui\n' + JSON.stringify({ type: 'blocks', blocks }) + '\n```',
@@ -523,6 +536,13 @@ export async function sendMessage(ctx) {
                 updated.splice(insertAt, 0, ...parsed.messages.map(m => ({ ...m, hidden: true })));
                 ctx.messages = updated;
               }
+              continue;
+            }
+
+            // ── Replacement stream event (post-stream tool-XML correction) ──
+            if (parsed.type === 'replace_content') {
+              assistantText = '';
+              updateAssistantMessage(ctx, assistantMessageIndex, '', assistantReasoning, false, false);
               continue;
             }
 

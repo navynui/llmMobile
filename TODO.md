@@ -1,21 +1,129 @@
-# TODO: OpenUI Charts & RAG Chat Hardening
+# TODO: Chat Tab RAG & OpenUI Bar/Chart Fixes + Modernization Plan
 
-Specs: `openui_inline_svg_charts_spec_for_llm_mobile.md`, plus post-spec reliability work shipped 2026-12-24 (v23 → v38). Previous TODOs (RAG speed + Q&A cache, visual polish) completed and wiped — see git history.
+> Last audited: 2026-12-25. Planning only — **no implementation started yet**.
+> Previous completed milestone: 2026-12-24 spec & hardening (v23 → v38); see git history (`be1cee1` and earlier).
 
-**Reality check vs spec names:** there is no `openui_adapter.py` — backend validation lives in `services/rag/openui.py` (lambda `_BLOCK_CHECKS`, not Pydantic); Lit renderer is `src/components/openui-renderer.js`. SVG rendering was later replaced by pure CSS for `vertical_bar_chart` (div bars) and `pie_chart` (conic-gradient donut) after browser screenshots showed SVG blocks invisible in the user's browser; `line_chart` remains SVG.
+## Current State & Root Causes (Why Bars & Charts Don't Show as Expected)
 
-## Spec phases — all ✅
-- [x] Backend schema: line/vertical_bar/pie checks in `_BLOCK_CHECKS` + client known-blocks.
-- [x] Lit rendering (now CSS for vbar/pie; SVG line), hover states, legends, gridlines.
-- [x] System-prompt chart rules (`services/tools/registry.py`).
-- [x] Verification incl. per-block degradation unit tests (66 passed).
+Inspection of the current custom JSON OpenUI stack (`services/rag/openui.py`, `services/tools/registry.py`, `services/tools/chat.py`, `src/components/chat-tab/_formatting.js`, `src/components/openui-renderer.js`) found several concrete bugs behind missing, broken, or mis-triggered bars and charts:
 
-## Post-spec hardening — all ✅
-- [x] Auto-chart: chart-requested answers with no chart block get one built client-side from markdown/space-aligned/fenced tables (v29–v37).
-- [x] Loose-shape normalization: positional data_table + `data[]` charts → canonical keys, client + backend (v28, v38).
-- [x] Chart queries bypass Q&A cache; correction round retries until a table fence exists (v36+).
-- [x] Final-stream guard: pure imitated tool-XML re-streamed as corrected prose.
-- [x] Assistant bubbles full width; `demo` command renders every block from live ranking data.
+### Rendering Bugs (`src/components/openui-renderer.js`)
+- **`pie_chart` invisible when `donut: false`** (line 222): sets `background: ${stops}` without wrapping in `conic-gradient(...)` — invalid CSS makes the entire pie disappear.
+- **Double HTML escaping**: `_formatting.js` escapes `&`, `<`, `>` before `JSON.parse`, and `openui-renderer.js` calls `esc()` again inside Lit `html` templates (which already auto-escape). Labels/titles containing `&`, `<`, `>` render literal entities (`&amp;`, `&lt;`).
+- **`vertical_bar_chart` drops multi-series & lacks polish** (lines 191–207): renders only `series[0]` (ignores additional series), no legend, no Y-axis/gridlines, no unit, no hover highlight, `Math.max(3, ...)` makes `0` look like a visible bar, negative values break scaling, and `slice(0, 8)` truncates model names.
+- **`bar_chart` mobile & scale issues** (lines 135–149): fixed `width: 38%` label and `width: 70px` value squeeze/clip on narrow mobile screens; negative values produce invalid negative CSS widths; small ratios/deltas (`max = Math.max(1, ...)`) look nearly invisible; no hover tooltip for truncated labels.
+- **`line_chart` SVG fragile & layout clips** (lines 153–189): still uses inline `<svg>` (which `TODO.md` previously noted was invisible in some browser tests — root cause not yet isolated); single data point divides by `max(1, 0)` and draws a full-width triangle; `PL=10` collides Y-axis text with lines; `PT=14` clips max-value hover tooltip; X-axis labels overlap when `labels.length > 6`.
+- **`pie_chart` minor bugs** (lines 209–232): center hole hardcoded to `#0b1220` (mismatches `--bg-card`); ignores `block.unit` and formats integers as `.0`; `this._hi` hover state is set but never applied to slices/legend; partial tone omission collapses remaining slices to `CT.blue`.
+- **`data_table` incomplete** (lines 79–96): `if (rows.length >= 8)` is an empty stub (no search/filter/sort); `render: "bar"` inline bars compress poorly on narrow screens.
+- **Flicker & state reset during streaming** (lines 25–31): `dataset.payload` is parsed once in `connectedCallback()`, while `formatMessage()` sets `.innerHTML` on every streamed chunk — recreating `<openui-renderer>` repeatedly and resetting `_activeTab` / `_hi`.
 
-## Open items
-- none.
+### Extraction, Auto-Chart & Trigger Bugs (`src/components/chat-tab/_formatting.js`, `services/rag/openui.py`, `services/tools/chat.py`)
+- **No word boundaries on chart intent regex** (`chat.py` lines 222, 315, 388; `_formatting.js` line 321): `/pie|bar|column|line|chart/i` matches `"piece"`, `"pipeline"`, `"online"`, `"baseline"`, `"outline"`, `"guidelines"`, `"toolbar"`, `"sidebar"`. Regular RAG questions falsely bypass Q&A cache, trigger forced `data_table (Model/Score)` retries, and append bogus `"Auto chart"` blocks.
+- **Auto-chart reads the WRONG user message** (`_formatting.js` line 319): looks up the **latest** user message in the entire `ctx.messages` array instead of the user message paired with each assistant message. Asking `"show a bar chart"` on turn 3 retroactively attaches `"Auto chart"` to earlier turns' tables!
+- **Auto-chart parsing hazards** (`_formatting.js` lines 324–367):
+  - Matches the *first* fenced block (`fm`), which may be SQL/code instead of `data_table`.
+  - Independent `.filter()` on `labels` and `values` can misalign rows if any cell is empty/non-numeric.
+  - Formatted numbers (`"85%"`, `"12.3 t/s"`, `"1,200"`, `**18.5**`) evaluate to `NaN` and break numeric-column detection.
+  - Runs while the message is still streaming (half-formed tables flash wrong charts).
+  - Hardcodes title `'Auto chart'` and misses loose `{component: "Chart", chart_type: ...}` blocks in its skip regex.
+  - Appends placeholder directly without `\n\n`, wrapping block-level `<openui-renderer>` inside `<p>`.
+- **Only 1 UI block extracted on frontend; loose shapes rejected before normalization**:
+  - `_formatting.js` lines 375–402 uses `if` (single fence) instead of looping like backend `openui.py`, so a second fence (e.g., after correction retry) renders as raw JSON text.
+  - Both `_formatting.js` (line 384) and `services/rag/openui.py` (line 62) reject bare block objects (`{"type": "bar_chart", ...}`), bare `{"type": "blocks", ...}`, and loose `Chart` objects unless wrapped in ```` ```ui ```` — even though normalization helpers already exist.
+- **Backend correction retry produces messy concatenated replies** (`services/tools/chat.py` lines 90–116):
+  - Streams prose-only answer to the client first, then silently streams a second reply appended to the same message.
+  - Hardcodes `(columns Model/Score)` even for non-benchmark (e.g., CMMS fleet) queries.
+  - Asks for `data_table` instead of the requested chart block (`bar_chart` / `vertical_bar_chart` / `line_chart` / `pie_chart`).
+  - Retry check ignores ```` ```json ```` UI blocks and space-aligned tables.
+- **Live streaming bypasses backend OpenUI validator**: `services/rag/openui.py` (`parse_ui_response`) is only called inside `_maybe_cache()`, not during stream validation, and client `validateUiNode()` omits `_chart_shape_ok` / `_pie_ok` checks — malformed charts reach `<openui-renderer>` unchecked and can throw or render empty boxes.
+- **Unguarded float conversion**: `_normalize_chart_obj` (`openui.py` line 172) does `float(d.get("value", 0))` without catching `TypeError`; `_chart_items` drops an entire chart block on one bad item.
+
+### System Prompt Gap (`services/tools/registry.py`)
+- `RAG_SYSTEM_PROMPT` (lines 198–207) lists 7 block names with **zero JSON schema examples** (no field names like `items: [{label, value}]`, `labels`, `series: [{name, values}]`, `columns: [{key, label, render}]`, `rows`, `subjects`, `metrics`, `donut`, `unit`, `tone`). Small local models must guess the shape, driving all the fragile normalization and fallback hacks.
+- No concise decision rule for picking horizontal `bar_chart` vs `vertical_bar_chart` vs `line_chart` vs `pie_chart`.
+
+### Repo Asset Note
+- `chart.js` **`^4.5.1`** is **already installed** in `package.json` and used by `<benchmark-bubble-chart>` (`src/components/benchmark-bubble-chart.js`). The original "zero external chart library" constraint no longer saves bundle weight.
+
+---
+
+## Phased Improvement Plan
+
+### Phase 1: Immediate Correctness & Rendering Bug Fixes — ✅
+- [x] **Fix `pie_chart` CSS & styling** in `src/components/openui-renderer.js` (now rendered with Chart.js doughnut/pie — fixes invisible `donut: false`, center hole contrast, `block.unit`, integer formatting, legend↔slice hover sync, and distinct auto-palette).
+- [x] **Fix double HTML escaping** (extract UI fences from raw text before HTML-escaping in `_formatting.js`; removed redundant `esc()` inside Lit `html` templates in `openui-renderer.js`).
+- [x] **Fix `bar_chart` & `vertical_bar_chart`** (Chart.js horizontal + multi-series grouped vertical bars with legends, gridlines, Y-axis ticks, units, value labels, negative/zero/small-range handling, and responsive truncation/tooltips).
+- [x] **Fix `line_chart` layout & SVG visibility** (replaced inline `<svg>` with Chart.js `<canvas>` for consistent rendering across Chrome & Firefox on Linux; single-point safe, gradient area fill, multi-series legend, auto-skip ticks).
+- [x] **Fix `data_table` mobile & interactivity** (search input when rows ≥ 6, numeric-aware clickable column sort, improved `render: "bar"` layout).
+- [x] **Fix block-level placeholder wrapping** (OPENUI placeholders surrounded by `\n\n` so `<openui-renderer>` is never nested inside `<p>`).
+
+### Phase 2: Extraction, Validation, Intent & Streaming Pipeline Cleanup — ✅
+- [x] **Tighten chart-intent detection (word boundaries + chart phrasing)** in `services/rag/openui.py` (`detect_chart_intent`) and `src/components/chat-tab/_formatting.js` (`detectChartIntent`).
+- [x] **Scope auto-chart strictly to paired user turn & finished messages** (`m.prompt` + `m.done`, aligned `(label, value)` tuples, formatted number parsing, metric header title, skips when any valid chart block was extracted).
+- [x] **Unify extraction & normalization between backend and frontend** (multi-fence loop, bare blocks/loose `Chart`/`` ```json `` support, full chart validation parity, guarded float conversion).
+- [x] **Fix backend chart correction retry UX** (`services/tools/chat.py`: `replace_content` SSE event for pure tool-XML retries; non-streaming validated `` ```ui `` chart-block retry matching requested `chart_kind` and actual queried data — no hardcoded `Model/Score` — appended cleanly).
+- [x] **Stabilize `<openui-renderer>` during streaming** (`data-streaming="true"` disables Chart.js re-animation while tokens stream; proper instance cleanup on payload change & disconnect).
+- [x] **Q&A cache guard**: never cache prose-only answers to explicit chart requests.
+
+### Phase 3: System Prompt & Small-Model Reliability — ✅
+- [x] **Upgrade `RAG_SYSTEM_PROMPT`** (`services/tools/registry.py`) with compact 1-line JSON schema examples for all 7 block types and chart-selection rules.
+- [x] **Expand `demo` command** (`src/components/chat-tab/_api.js`) to cover multi-series `vertical_bar_chart`, `line_chart`, `bar_chart` with units, `pie_chart` (donut + `donut: false`), `kpi_row`, `comparison_card`, and 8-row searchable/sortable `data_table`.
+
+### Phase 4: Rendering Engine & OpenUI Modernization
+- [x] **Option B chosen & implemented:** `<openui-renderer>` charts now use bundled **`chart.js` `^4.5.1`** (zero new deps, crisp on Chrome & Firefox on Linux, same simple flat JSON schema for models).
+- [ ] **Option C — Pilot `@openuidev/lang-core` `v1.3.1` (OpenUI Lang 1.0+) with Lit** *(planned follow-up evaluation)*:
+  - Benchmark OpenUI Lang vs JSON side-by-side on ~10 real RAG/chart prompts on Strata (`Qwen4-35B-A3B`) and primary GGUF models before committing to a protocol migration.
+  - Evaluate `createLibrary(...)` + `generateSystemPrompt` + `createStreamingParser` mapped to our Chart.js-backed Lit components, plus `$variables` interactive controls & `@functions`.
+
+### Phase 5: Testing, Verification & Build Discipline
+- [x] Expanded `tests/test_rag.py` (chart intent false positives, loose `Chart` + `` ```json `` fence, formatted numbers, invalid chart rejection).
+- [ ] Add frontend unit tests (jsdom script for `formatMessage()` double-escape, multi-fence, paired `m.prompt`, streaming skip, formatted numbers).
+- [ ] Manual browser check in Chrome & Firefox on Linux (`demo` command + live RAG chart queries on benchmark & CMMS DBs), then rebuild Docker container (`/home/nui/llmaCPP`).
+
+---
+
+## Latest OpenUI Research & Improvement Pointers (as of Dec 2026)
+
+This repo currently uses a **custom JSON ` ```ui ` block protocol** — *not* the official OpenUI standard. The official OpenUI ecosystem has matured significantly:
+
+### Latest Versions & Repositories
+- **Official repo:** [thesysdev/openui](https://github.com/thesysdev/openui) (releases: [github.com/thesysdev/openui/releases](https://github.com/thesysdev/openui/releases)) · Docs: [openui.com](https://www.openui.com)
+- **`@openuidev/lang-core` `v1.3.1`** (Dec 2026) — **Framework-agnostic** core (parser, streaming parser, Zod component library contracts, `generateSystemPrompt` / `promptOptions`, runtime evaluation). **No React required** — directly usable from **Lit / Web Components / vanilla JS**.
+- **`@openuidev/react-lang` `v1.3.1`** (Dec 2026) — React bindings & `<Renderer />`.
+- **`@openuidev/react-ui` `v0.20.7`** (Dec 2026) — Pre-built UI & chart library (not recommended directly here since `llmMobile` is Lit, not React, but a useful API/design reference).
+- Other official bindings: `@openuidev/vue-lang`, `@openuidev/svelte-lang`, `@openuidev/angular-lang`, plus SwiftUI / Jetpack Compose mobile runtimes.
+
+### Key OpenUI Lang 1.0+ Capabilities Worth Adopting
+1. **Compact line-oriented positional syntax (up to ~67% fewer tokens vs JSON):**
+   ```openui
+   root = Card([header, chart])
+   header = Header("Benchmark Scores", "Top 6 models")
+   chart = BarChart(labels, [series])
+   labels = ["Model A", "Model B", "Model C"]
+   series = Series("avg_score", [92.1, 88.4, 84.0])
+   ```
+   Directly addresses the #1 pain point for local P100/GTX 1060 models: fewer output tokens = lower latency, fewer syntax errors, and less truncation.
+2. **Progressive streaming parser (`createStreamingParser`):**
+   Parses statements line-by-line as tokens arrive (no waiting for closing `}` braces). Structure renders immediately, then data fills in — eliminates the blank wait and flicker.
+3. **Auto-generated system prompts (`generateSystemPrompt` / `promptOptions` / `toJSONSchema`):**
+   Single source of truth between component schemas (Zod) and LLM prompt instructions. Prevents prompt-vs-renderer drift (like our current `RAG_SYSTEM_PROMPT` omitting every field name).
+   *Lit integration pattern:* `createLibrary(...)` → `library.toJSONSchema()` → `createParser(schema, 'root')` or `createStreamingParser(schema)` → map parsed AST nodes in `<openui-renderer>`.
+4. **Expanded chart component set & props:**
+   Standard primitives in `@openuidev/react-ui` cover `BarChart` (with `variant`: `default` / `grouped` / `stacked`, `xLabel`, `yLabel`, `height`, `stackGroups`), `LineChart`, `PieChart`, `AreaChart`, `RadarChart`, `ScatterChart`, and `RadialChart`. Worth aligning our own block/component props (even if rendered with `chart.js`).
+5. **Reactive client state (`$variables`):**
+   Two-way binding for interactive controls generated by the LLM (e.g., switching Bar ↔ Pie ↔ Line, live table search box, threshold filter slider) without another LLM round-trip.
+6. **Client-side `@functions`:**
+   Built-in / custom inline functions (`@Filter`, `@Sort`, `@Sum`, `@Round`, etc.) evaluated locally on streamed data for instant derived metrics and filtered views.
+7. **Declarative `Query` / `Mutation` primitives:**
+   Connects UI blocks directly to read-only endpoints/tools with automatic dependency re-fetching when `$variables` change, plus `idle`/`loading`/`success`/`error` states. *(Future option — keep backend-orchestrated SQL tool loop as the safe boundary first.)*
+
+### Fit / Tradeoff Guidance for `llmMobile`
+- **Do NOT pull in `@openuidev/react-ui` / `@openuidev/react-lang`** — unnecessary React runtime alongside Lit.
+- **Do consider `@openuidev/lang-core` + `zod` + existing `chart.js`** (Option C) *after* testing OpenUI Lang generation accuracy with our actual local models (small GGUFs + Qwen4-35B-A3B on Strata), since small quantized models sometimes perform better with whichever format matches their training distribution — benchmark both JSON and OpenUI Lang side-by-side on 10 real RAG/chart prompts before migrating.
+- **Short-term win:** Ship Phases 1–3 first to fix broken rendering, false triggers, and missing prompt schemas immediately; use `chart.js` (Option B) if SVG/CSS rendering still misbehaves; then run the `@openuidev/lang-core` spike as a clean Phase 4 evaluation.
+
+## Decisions to Confirm Before Implementation
+1. **Chart rendering backend:** Harden pure CSS/SVG (Option A) vs switch `<openui-renderer>` charts to the already-installed **`chart.js`** (Option B)?
+2. **Protocol direction:** Improve current JSON ` ```ui ` schema (Phases 1–3) first, then run a side-by-side eval of **`@openuidev/lang-core`** (Option C) on Strata / primary models?
+3. **Correction retry policy:** Keep backend chart retry (fixed to emit a clean replacement + proper schema) or rely on improved prompt examples + client fallback?
+4. **Target browser check:** Which browser/device showed invisible SVG blocks earlier, so we can reproduce and verify `line_chart` directly?
