@@ -521,7 +521,9 @@ export class OpenUiRenderer extends LitElement {
       };
     });
 
-    return this._card(block.title, this._registerChart(key, 240, (_canvas, streaming) => ({
+    return this._card(block.title, this._registerChart(key, 240, (canvas, streaming) => {
+      const narrow = (canvas.parentElement?.clientWidth || canvas.clientWidth || 480) < 420;
+      return {
       type: 'bar',
       data: { labels, datasets },
       options: {
@@ -554,12 +556,15 @@ export class OpenUiRenderer extends LitElement {
             border: { display: false },
             ticks: {
               color: TICK_COLOR,
-              font: { family: FONT_FAMILY, size: 11 },
-              maxRotation: 35,
+              font: (ctx) => ({ family: FONT_FAMILY, size: (ctx.chart?.width || 480) < 420 ? 10 : 11 }),
+              minRotation: narrow ? 28 : 0,
+              maxRotation: narrow ? 45 : 30,
               autoSkip: true,
-              maxTicksLimit: 10,
+              autoSkipPadding: 8,
+              maxTicksLimit: narrow ? 6 : 10,
               callback: function (value) {
-                return truncateLabel(this.getLabelForValue(value), 16);
+                const isNarrow = (this.chart?.width || 480) < 420;
+                return truncateLabel(this.getLabelForValue(value), isNarrow ? 9 : 16);
               },
             },
           },
@@ -576,7 +581,7 @@ export class OpenUiRenderer extends LitElement {
         },
       },
       plugins: [valueLabelsPlugin],
-    })));
+    }; }));
   }
 
   _lineChart(block) {
@@ -752,17 +757,19 @@ export class OpenUiRenderer extends LitElement {
       }),
     });
 
-    return this._card(block.title, html`<div style="display:flex; gap:18px; align-items:center; flex-wrap:wrap;">
+    return this._card(block.title, html`<div style="display:flex; gap:28px; align-items:center; flex-wrap:wrap;">
       ${chartCanvas}
-      <div style="display:flex; flex-direction:column; gap:5px; font-size:0.78rem; min-width:140px; flex:1;">
+      <div style="display:flex; flex-direction:column; gap:5px; font-size:0.78rem; min-width:170px; max-width:340px; flex:0 1 auto;">
         ${items.map((i, idx) => {
           const pct = Math.round((i.value / total) * 100);
           const active = this._hi === -1 || this._hi === idx;
-          return html`<div style="display:flex; gap:8px; align-items:center; padding:2px 6px; border-radius:6px; cursor:default; transition:opacity 120ms ease; opacity:${active ? '1' : '0.45'}; background:${this._hi === idx ? 'rgba(255,255,255,0.06)' : 'transparent'};"
+          return html`<div style="display:flex; gap:12px; align-items:center; padding:3px 8px; border-radius:6px; cursor:default; transition:opacity 120ms ease; opacity:${active ? '1' : '0.45'}; background:${this._hi === idx ? 'rgba(255,255,255,0.06)' : 'transparent'};"
             @mouseenter="${() => this._highlightPieSlice(key, idx)}"
             @mouseleave="${() => this._highlightPieSlice(key, -1)}">
-            <span style="width:10px; height:10px; border-radius:3px; flex:none; background:${i.color};"></span>
-            <span style="color:#cbd5e1; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${i.label}">${i.label}</span>
+            <span style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+              <span style="width:10px; height:10px; border-radius:3px; flex:none; background:${i.color};"></span>
+              <span style="color:#cbd5e1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${i.label}">${i.label}</span>
+            </span>
             <span style="color:#94a3b8; font-variant-numeric:tabular-nums; white-space:nowrap;">${fmtNum(i.value)}${unit ? ' ' + unit : ''} · ${pct}%</span>
           </div>`;
         })}
