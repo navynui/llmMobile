@@ -106,6 +106,44 @@ def _pie_ok(b) -> bool:
         return False
 
 
+def _chart_items(data):
+    out = []
+    for d in data or []:
+        if isinstance(d, dict):
+            label = d.get("label") or d.get("name") or d.get("category")
+            value = d.get("value", d.get("val", d.get("count")))
+        elif isinstance(d, (list, tuple)) and len(d) >= 2:
+            label, value = d[0], d[1]
+        else:
+            continue
+        if label is None or value is None:
+            continue
+        out.append({"label": str(label), "value": float(value)})
+    return out
+
+
+def _normalize_chart(b):
+    """Loose chart shapes: data[] → items / labels+series."""
+    t = b.get("type")
+    if t not in ("bar_chart", "pie_chart", "vertical_bar_chart", "line_chart"):
+        return b
+    data = b.get("data") or b.get("values") or b.get("points")
+    if not isinstance(data, list) or not data:
+        return b
+    items = _chart_items(data)
+    if not items:
+        return b
+    if t in ("bar_chart", "pie_chart"):
+        if not (isinstance(b.get("items"), list) and b["items"]):
+            b = dict(b); b["items"] = items
+    else:
+        if not (isinstance(b.get("labels"), list) and isinstance(b.get("series"), list)):
+            b = dict(b)
+            b["labels"] = [i["label"] for i in items]
+            b.setdefault("series", [{"name": "value", "values": [i["value"] for i in items]}])
+    return b
+
+
 _BLOCK_CHECKS = {
     "kpi_row": lambda b: isinstance(b.get("items"), list) and bool(b["items"])
                       and all(isinstance(i, dict) for i in b["items"]),
@@ -172,6 +210,7 @@ def _validate_blocks(obj) -> list:
         if check is None:
             continue  # unknown block type — drop
         try:
+            b = _normalize_chart(b)
             if check(b):
                 kept.append(_normalize_table(b))
         except Exception:

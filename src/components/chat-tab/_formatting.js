@@ -232,6 +232,21 @@ function validateUiNode(node, depth = 0) {
             ? b.rows.map(r => Object.fromEntries(keys.map((k, j) => [k, r[j]]))) : b.rows;
           return { ...b, columns: keys.map((k, i) => ({ key: k, label: b.columns[i] })), rows };
         }
+        if (['bar_chart', 'pie_chart', 'vertical_bar_chart', 'line_chart'].includes(b.type)) {
+          const data = b.data || b.values || b.points;
+          if (Array.isArray(data) && data.length) {
+            const items = data
+              .map(d => Array.isArray(d) ? { label: String(d[0]), value: Number(d[1]) }
+                : d && typeof d === 'object' ? { label: String(d.label ?? d.name ?? d.category), value: Number(d.value ?? d.val ?? d.count) }
+                : null)
+              .filter(x => x && Number.isFinite(x.value));
+            if (items.length) {
+              if ((b.type === 'bar_chart' || b.type === 'pie_chart') && !(Array.isArray(b.items) && b.items.length)) b = { ...b, items };
+              else if (!(Array.isArray(b.labels) && Array.isArray(b.series)))
+                b = { ...b, labels: items.map(i => i.label), series: b.series || [{ name: 'value', values: items.map(i => i.value) }] };
+            }
+          }
+        }
         return b;
       });
     if (!node.blocks.length) throw new Error('no valid blocks');
