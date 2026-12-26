@@ -21,6 +21,21 @@ export {
 } from './_formatting.js';
 
 export {
+  estimateTokens,
+  formatTokens,
+  getActiveMessages,
+  applyTier1Pruning,
+  splitForCompaction,
+  estimateContextBreakdown,
+} from './_context.js';
+
+export {
+  makeMessageId,
+  formatCacheAge,
+  buildApiMessages,
+  fetchContextInfo,
+  saveCompactPrefs,
+  compactConversation,
   checkModelStatus,
   reloadModel,
   checkVisionSupport,
@@ -30,6 +45,8 @@ export {
   handleTextareaInput,
   handleKeyDown,
   sendMessage,
+  cancelActiveRun,
+  resumeActiveRun,
   updateAssistantMessage,
   updateAssistantMeta,
   clearConversation,

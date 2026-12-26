@@ -1,6 +1,183 @@
 import { Confirm } from '../../components/_confirm.js';
 import { TOOL_DEFINITIONS, RAG_TOOL_DEFINITIONS } from './_tools.js';
 import { apiFetch } from '../../utils/api.js';
+import { Toast } from '../../utils/toast.js';
+import {
+  applyTier1Pruning,
+  estimateContextBreakdown,
+  formatTokens,
+  getActiveMessages,
+  splitForCompaction,
+} from './_context.js';
+
+export function makeMessageId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function formatCacheAge(ageSeconds) {
+  const s = Math.max(0, Math.round(Number(ageSeconds) || 0));
+  if (s < 60) return `${s}s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h}h`;
+  return `${Math.round(h / 24)}d`;
+}
+
+function _resolveMessageIndex(ctx, ref) {
+  if (typeof ref === 'number') return ref;
+  if (typeof ref === 'string') return ctx.messages.findIndex(m => m.id === ref);
+  return -1;
+}
+
+export function buildApiMessages(messages, ctx = {}) {
+  const apiMessages = [];
+  if (ctx.contextSummary && String(ctx.contextSummary).trim()) {
+    apiMessages.push({
+      role: 'system',
+      content: `Summary of earlier conversation (use for continuity):\n${ctx.contextSummary.trim()}`,
+    });
+  }
+  const active = applyTier1Pruning(getActiveMessages(messages, ctx.compactedUpToId), 2);
+  for (let i = 0; i < active.length; i++) {
+    const m = active[i];
+    if (!m || m.role === 'system_divider') continue;
+    if (m.role === 'user') {
+      apiMessages.push(buildUserContent(ctx, m));
+    } else if (m.role === 'tool') {
+      apiMessages.push({
+        role: 'tool',
+        tool_call_id: m.tool_call_id || '',
+        content: m.content || ''
+      });
+    } else if (m.role === 'assistant') {
+      if (m.tool_calls && m.tool_calls.length) {
+        apiMessages.push({
+          role: 'assistant',
+          content: m.content || '',
+          tool_calls: m.tool_calls.map(tc => ({
+            id: tc.id,
+            type: 'function',
+            function: { name: tc.name || tc.function?.name, arguments: tc.arguments || tc.function?.arguments || '{}' }
+          }))
+        });
+      } else if (m.content) {
+        // Never re-send prior <think> / reasoning blocks to save context tokens.
+        apiMessages.push({ role: 'assistant', content: m.content });
+      }
+    }
+  }
+  return apiMessages;
+}
+
+export async function fetchContextInfo(ctx) {
+  const srv = ctx.chatServer || 'primary';
+  try {
+    const resp = await fetch(`/api/chat/context-info?server=${encodeURIComponent(srv)}`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (data && typeof data === 'object') {
+      ctx.contextInfo = {
+        n_ctx: typeof data.n_ctx === 'number' && data.n_ctx > 0 ? data.n_ctx : null,
+        model: data.model || null,
+      };
+    }
+  } catch (e) {
+    console.warn('Failed to fetch context info:', e);
+  }
+}
+
+export function saveCompactPrefs(ctx) {
+  try {
+    localStorage.setItem('chat_compact_prefs', JSON.stringify({
+      autoCompact: !!ctx.autoCompact,
+      compactThreshold: ctx.compactThreshold,
+    }));
+  } catch { /* ignore */ }
+}
+
+function _saveCompactState(ctx) {
+  try {
+    localStorage.setItem('chat_compact_state', JSON.stringify({
+      summary: ctx.contextSummary || '',
+      compactedUpToId: ctx.compactedUpToId || '',
+      compactedCount: ctx.compactedCount || 0,
+    }));
+  } catch { /* ignore */ }
+}
+
+export async function compactConversation(ctx, { silent = false } = {}) {
+  if (ctx.isCompacting) return false;
+  const split = splitForCompaction(ctx.messages, ctx.compactedUpToId, 3);
+  if (!split.toCompact.length || !split.compactedUpToId) {
+    if (!silent) Toast.show('Not enough earlier turns to compact yet (keeping last 3 turns).');
+    return false;
+  }
+
+  ctx.isCompacting = true;
+  try {
+    const payloadMessages = buildApiMessages(split.toCompact, {});
+    const res = await fetch('/api/chat/compact', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        server: ctx.chatServer || 'primary',
+        model: ctx.loadedModelName || null,
+        messages: payloadMessages,
+        existing_summary: ctx.contextSummary || null,
+      }),
+    });
+    if (!res.ok) {
+      let detail = `Compaction failed (${res.status})`;
+      try {
+        const err = await res.json();
+        if (err?.detail) detail = err.detail;
+      } catch { /* ignore */ }
+      if (!silent) Toast.show(detail);
+      return false;
+    }
+    const data = await res.json();
+    const summary = (data.summary || '').trim();
+    if (!summary) return false;
+
+    ctx.contextSummary = summary;
+    ctx.compactedUpToId = split.compactedUpToId;
+    ctx.compactedCount = (ctx.compactedCount || 0) + split.compactedCount;
+    _saveCompactState(ctx);
+
+    // Insert a visual divider right after the compacted boundary (never sent to LLM)
+    const boundaryIdx = ctx.messages.findIndex(m => m && m.id === split.compactedUpToId);
+    const divider = {
+      id: makeMessageId(),
+      role: 'system_divider',
+      type: 'compacted',
+      count: split.compactedCount,
+      beforeTokens: data.before_tokens || 0,
+      afterTokens: data.after_tokens || 0,
+      summary,
+      done: true,
+    };
+    const updated = [...ctx.messages];
+    if (boundaryIdx !== -1) {
+      updated.splice(boundaryIdx + 1, 0, divider);
+    } else {
+      updated.unshift(divider);
+    }
+    ctx.messages = updated;
+    if (!silent) {
+      Toast.show(`Compacted ${split.compactedCount} messages (${formatTokens(data.before_tokens)} → ${formatTokens(data.after_tokens)} tok)`);
+    }
+    return true;
+  } catch (e) {
+    if (!silent) Toast.show(`Compaction error: ${e.message}`);
+    return false;
+  } finally {
+    ctx.isCompacting = false;
+  }
+}
 
 function _api(ctx, endpoint) {
   const apis = {
@@ -48,7 +225,11 @@ export async function checkModelStatus(ctx) {
       m.status === 'loaded' || 
       (typeof m.status === 'object' && m.status?.value === 'loaded')
     );
+    const prevLoaded = ctx.loadedModelName;
     ctx.loadedModelName = loadedModel ? loadedModel.id : '';
+    if (ctx.loadedModelName !== prevLoaded) {
+      fetchContextInfo(ctx);
+    }
 
     const prevModel = sessionStorage.getItem('previous_model_name');
     if (!loadedModel && prevModel) {
@@ -268,7 +449,7 @@ export function sendWithImage(ctx) {
 }
 
 export function handleTextareaInput(ctx, e) {
-  // Keep height strictly fixed at 40px
+  ctx.draftText = e?.target?.value || '';
 }
 
 export function handleKeyDown(ctx, e) {
@@ -278,6 +459,384 @@ export function handleKeyDown(ctx, e) {
     sendMessage(ctx);
   }
 }
+
+const ACTIVE_RUN_KEY = 'chat_active_run';
+
+function _saveActiveRun(info) {
+  try {
+    if (info) localStorage.setItem(ACTIVE_RUN_KEY, JSON.stringify(info));
+    else localStorage.removeItem(ACTIVE_RUN_KEY);
+  } catch { /* ignore */ }
+}
+
+function _loadActiveRun() {
+  try {
+    const raw = localStorage.getItem(ACTIVE_RUN_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function _applySnapshot(ctx, assistantMessageId, snap) {
+  let idx = _resolveMessageIndex(ctx, assistantMessageId);
+  const updated = [...ctx.messages];
+  if (idx === -1) {
+    if (snap.prompt) {
+      updated.push({ id: makeMessageId(), role: 'user', content: snap.prompt });
+    }
+    updated.push({
+      id: assistantMessageId,
+      role: 'assistant',
+      content: '',
+      thinking: '',
+      isThinking: snap.status === 'running',
+      done: snap.status !== 'running',
+      toolCalls: [],
+      prompt: snap.prompt || '',
+    });
+    idx = updated.length - 1;
+  }
+  const cur = updated[idx];
+  const isDone = snap.status !== 'running';
+  let content = snap.content || '';
+  if (snap.status === 'error' && !content && snap.error) {
+    content = `Error: ${snap.error}`;
+  }
+  updated[idx] = {
+    ...cur,
+    content,
+    thinking: snap.reasoning || '',
+    isThinking: !isDone && Boolean(snap.is_thinking),
+    done: isDone,
+    toolCalls: Array.isArray(snap.tool_calls) ? snap.tool_calls : (cur.toolCalls || []),
+    cached: snap.cached || cur.cached || false,
+    cacheAgeS: snap.cache_age_s ?? cur.cacheAgeS ?? null,
+    prompt: snap.prompt || cur.prompt || '',
+  };
+  if (Array.isArray(snap.tool_history) && snap.tool_history.length && !cur._toolHistoryInserted) {
+    updated[idx]._toolHistoryInserted = true;
+    updated.splice(idx + 1, 0, ...snap.tool_history.map(m => ({ ...m, id: makeMessageId(), hidden: true })));
+  }
+  ctx.messages = updated;
+  if (snap.timings) {
+    updateAssistantMeta(ctx, assistantMessageId, snap.timings);
+  }
+}
+
+export async function cancelActiveRun(ctx) {
+  const runId = ctx.activeRunId || _loadActiveRun()?.runId;
+  if (!runId) return;
+  ctx._runCancelledLocally = true;
+  if (ctx._runAbortCtrl) {
+    try { ctx._runAbortCtrl.abort(); } catch { /* ignore */ }
+  }
+  try {
+    await fetch(`/api/chat/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' });
+  } catch (e) {
+    console.warn('Cancel run error:', e);
+  }
+  const info = _loadActiveRun();
+  const assistantId = info?.assistantMessageId;
+  if (assistantId) {
+    const idx = _resolveMessageIndex(ctx, assistantId);
+    if (idx !== -1) {
+      const m = ctx.messages[idx];
+      updateAssistantMessage(ctx, assistantId, m.content || '*(stopped)*', m.thinking || '', false, true);
+    }
+  }
+  _saveActiveRun(null);
+  ctx.activeRunId = '';
+  ctx._streamingRunId = '';
+  ctx._runAbortCtrl = null;
+  ctx.isGenerating = false;
+  ctx._runCancelledLocally = false;
+}
+
+export async function resumeActiveRun(ctx) {
+  if (ctx._streamingRunId) return;
+  let info = _loadActiveRun();
+  if (!info || !info.runId) {
+    // Discover active or just-finished run from backend (e.g., reopened PWA)
+    try {
+      const resp = await fetch('/api/chat/runs/active');
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (!data?.run || data.run.status !== 'running') return;
+      const r = data.run;
+      info = {
+        runId: r.run_id,
+        lastSeq: 0,
+        assistantMessageId: r.assistant_message_id || makeMessageId(),
+        server: r.server || ctx.chatServer || 'primary',
+        prompt: r.prompt || '',
+      };
+      _saveActiveRun(info);
+    } catch {
+      return;
+    }
+  }
+
+  try {
+    const resp = await fetch(`/api/chat/runs/${encodeURIComponent(info.runId)}`);
+    if (resp.status === 404) {
+      _saveActiveRun(null);
+      ctx.activeRunId = '';
+      ctx.isGenerating = false;
+      return;
+    }
+    if (!resp.ok) return;
+    const snap = await resp.json();
+    const assistantId = info.assistantMessageId || snap.assistant_message_id || makeMessageId();
+    _applySnapshot(ctx, assistantId, snap);
+    if (snap.status !== 'running') {
+      _saveActiveRun(null);
+      ctx.activeRunId = '';
+      ctx.isGenerating = false;
+      return;
+    }
+    ctx.activeRunId = info.runId;
+    ctx.isGenerating = true;
+    await _attachRunStream(ctx, info.runId, assistantId, snap.seq || 0);
+  } catch (e) {
+    console.warn('Resume run failed:', e);
+  }
+}
+
+async function _attachRunStream(ctx, runId, assistantMessageId, sinceSeq = 0) {
+  if (ctx._streamingRunId === runId) return;
+  ctx._streamingRunId = runId;
+  ctx.activeRunId = runId;
+  ctx.isGenerating = true;
+
+  // Visibility-safe inactivity watchdog (pause when hidden, reset grace window on resume)
+  const STALL_MS = 120000;
+  const stallCtrl = new AbortController();
+  ctx._runAbortCtrl = stallCtrl;
+  let stallTimer = null;
+  let stalledOut = false;
+  const armStall = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = null;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    stallTimer = setTimeout(() => { stalledOut = true; stallCtrl.abort(); }, STALL_MS);
+  };
+  const onVisChange = () => {
+    if (document.visibilityState === 'hidden') {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = null;
+    } else {
+      armStall();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisChange);
+  }
+  armStall();
+
+  const existingIdx = _resolveMessageIndex(ctx, assistantMessageId);
+  let assistantText = existingIdx !== -1 ? (ctx.messages[existingIdx].content || '') : '';
+  let assistantReasoning = existingIdx !== -1 ? (ctx.messages[existingIdx].thinking || '') : '';
+  let isThinking = existingIdx !== -1 ? Boolean(ctx.messages[existingIdx].isThinking) : false;
+  let lastSeq = sinceSeq;
+  let currentEventId = null;
+  let receivedDone = false;
+
+  try {
+    const response = await fetch(`/api/chat/runs/${encodeURIComponent(runId)}/stream?since=${sinceSeq}`, {
+      signal: stallCtrl.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`Stream returned ${response.status}`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      armStall();
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+
+      for (const line of lines) {
+        const cleanLine = line.trim();
+        if (!cleanLine) {
+          currentEventId = null;
+          continue;
+        }
+        if (cleanLine.startsWith('id: ')) {
+          const parsedId = Number(cleanLine.slice(4).trim());
+          if (Number.isFinite(parsedId)) currentEventId = parsedId;
+          continue;
+        }
+        if (!cleanLine.startsWith('data: ')) continue;
+
+        const dataStr = cleanLine.substring(6).trim();
+        if (dataStr === '[DONE]') continue;
+
+        if (currentEventId != null && currentEventId > lastSeq) {
+          lastSeq = currentEventId;
+          const info = _loadActiveRun();
+          if (info && info.runId === runId) {
+            _saveActiveRun({ ...info, lastSeq });
+          }
+        }
+
+        try {
+          const parsed = JSON.parse(dataStr);
+
+          if (parsed.type === 'snapshot') {
+            _applySnapshot(ctx, assistantMessageId, parsed);
+            assistantText = parsed.content || '';
+            assistantReasoning = parsed.reasoning || '';
+            isThinking = Boolean(parsed.is_thinking);
+            if (typeof parsed.seq === 'number' && parsed.seq > lastSeq) lastSeq = parsed.seq;
+            continue;
+          }
+
+          if (parsed.type === 'run_done') {
+            receivedDone = true;
+            if (parsed.status === 'error' && !assistantText && parsed.error) {
+              assistantText = `Error: ${parsed.error}`;
+            } else if (parsed.status === 'cancelled' && !assistantText) {
+              assistantText = '*(stopped)*';
+            }
+            updateAssistantMessage(ctx, assistantMessageId, assistantText, assistantReasoning, false, true);
+            _saveActiveRun(null);
+            ctx.activeRunId = '';
+            continue;
+          }
+
+          if (parsed.type === 'tool_call') {
+            const tc = parsed.tool_call;
+            const updated = [...ctx.messages];
+            const idx = _resolveMessageIndex(ctx, assistantMessageId);
+            if (idx !== -1 && updated[idx]) {
+              const toolCalls = [...(updated[idx].toolCalls || [])];
+              toolCalls.push({
+                id: tc.id,
+                name: tc.function?.name || 'unknown',
+                arguments: tc.function?.arguments || '{}',
+                status: 'running',
+              });
+              updated[idx] = { ...updated[idx], toolCalls };
+              ctx.messages = updated;
+            }
+            continue;
+          }
+
+          if (parsed.type === 'tool_result_done') {
+            const updated = [...ctx.messages];
+            const idx = _resolveMessageIndex(ctx, assistantMessageId);
+            if (idx !== -1 && updated[idx]) {
+              const toolCalls = (updated[idx].toolCalls || []).map(tc => ({ ...tc, status: 'done' }));
+              updated[idx] = { ...updated[idx], toolCalls };
+              ctx.messages = updated;
+            }
+            continue;
+          }
+
+          if (parsed.type === 'tool_history') {
+            if (parsed.messages && parsed.messages.length) {
+              const updated = [...ctx.messages];
+              const idx = _resolveMessageIndex(ctx, assistantMessageId);
+              if (idx !== -1 && !updated[idx]._toolHistoryInserted) {
+                updated[idx] = { ...updated[idx], _toolHistoryInserted: true };
+                updated.splice(idx + 1, 0, ...parsed.messages.map(m => ({ ...m, id: makeMessageId(), hidden: true })));
+                ctx.messages = updated;
+              }
+            }
+            continue;
+          }
+
+          if (parsed.type === 'replace_content') {
+            assistantText = '';
+            updateAssistantMessage(ctx, assistantMessageId, '', assistantReasoning, false, false);
+            continue;
+          }
+
+          if (parsed.cached) {
+            const updated = [...ctx.messages];
+            const idx = _resolveMessageIndex(ctx, assistantMessageId);
+            if (idx !== -1 && updated[idx]) {
+              updated[idx] = { ...updated[idx], cached: true, cacheAgeS: parsed.age_s ?? null };
+              ctx.messages = updated;
+            }
+            continue;
+          }
+
+          if (parsed.type === 'timings') {
+            if (parsed.timings) updateAssistantMeta(ctx, assistantMessageId, parsed.timings);
+            continue;
+          }
+
+          const deltaContent = parsed.choices?.[0]?.delta?.content || '';
+          const deltaReasoning = parsed.choices?.[0]?.delta?.reasoning_content || '';
+          const textContent = parsed.choices?.[0]?.text || '';
+          const nativeContent = parsed.content || '';
+
+          if (deltaReasoning) {
+            assistantReasoning += deltaReasoning;
+            isThinking = true;
+            updateAssistantMessage(ctx, assistantMessageId, assistantText, assistantReasoning, isThinking, false);
+          } else {
+            const newText = deltaContent || textContent || nativeContent;
+            if (newText) {
+              assistantText += newText;
+              isThinking = false;
+              updateAssistantMessage(ctx, assistantMessageId, assistantText, assistantReasoning, isThinking, false);
+            }
+          }
+
+          const timings = parsed.timings || parsed.usage;
+          if (timings) updateAssistantMeta(ctx, assistantMessageId, timings);
+        } catch { /* ignore partial chunk parse errors */ }
+      }
+    }
+
+    if (!receivedDone && !ctx._runCancelledLocally) {
+      // Stream ended without terminal event (e.g. mobile socket dropped).
+      // Leave chat_active_run intact if hidden; otherwise pull final snapshot.
+      ctx._streamingRunId = '';
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      await resumeActiveRun(ctx);
+      return;
+    }
+  } catch (e) {
+    if (ctx._runCancelledLocally) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      // OS suspended connection while backgrounded — keep active run marker for resume.
+      return;
+    }
+    if (stalledOut) {
+      updateAssistantMessage(ctx, assistantMessageId, 'Error: Response stalled — no data for 120s. Try again or tap Stop.', '', false, true);
+      _saveActiveRun(null);
+      ctx.activeRunId = '';
+    } else {
+      // Transient drop while visible — check snapshot before giving up
+      ctx._streamingRunId = '';
+      await resumeActiveRun(ctx);
+      return;
+    }
+  } finally {
+    if (stallTimer) clearTimeout(stallTimer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisChange);
+    }
+    if (ctx._streamingRunId === runId) ctx._streamingRunId = '';
+    if (ctx._runAbortCtrl === stallCtrl) ctx._runAbortCtrl = null;
+    if (receivedDone || stalledOut || ctx._runCancelledLocally) {
+      ctx.isGenerating = false;
+      ctx.shadowRoot?.querySelector('textarea')?.focus();
+    }
+  }
+}
+
 
 export async function sendMessage(ctx) {
   const textarea = ctx.shadowRoot.querySelector('textarea');
@@ -332,6 +891,7 @@ export async function sendMessage(ctx) {
 
   textarea.value = '';
   textarea.style.height = '40px';
+  ctx.draftText = '';
 
   // Demo: render every OpenUI block at once from real ranking data (no LLM call)
   if (text.trim().toLowerCase() === 'demo' && !base64Image) {
@@ -366,66 +926,62 @@ export async function sendMessage(ctx) {
           items: Object.entries(cats).map(([label, value]) => ({ label, value })) },
         { type: 'pie_chart', title: 'Categories (pie)', donut: false,
           items: Object.entries(cats).map(([label, value]) => ({ label, value })) },
+        (() => {
+          const day = (offset) => {
+            const d = new Date(Date.now() + offset * 86400000);
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          };
+          return {
+            type: 'gantt_chart',
+            title: 'Maintenance Schedule (timeline)',
+            items: [
+              { label: 'Hull inspection', start: day(-3), end: day(-1), group: 'Ship A', status: 'done', progress: 100 },
+              { label: 'Main engine service', start: day(-1), end: day(3), group: 'Ship A', status: 'in_progress', progress: 55, note: 'Filter replacement underway' },
+              { label: 'Parts delivery', start: day(2), end: day(2), group: 'Ship A', milestone: true, status: 'milestone' },
+              { label: 'Radar calibration', start: day(3), end: day(6), group: 'Ship B', status: 'delayed', progress: 20 },
+              { label: 'Sea trial', start: day(7), end: day(8), group: 'Ship B', status: 'planned' },
+            ],
+          };
+        })(),
         rows.length > 1 ? { type: 'comparison_card', title: 'Top 2', subjects: [rows[0].model, rows[1].model],
           metrics: [{ label: 'Score', values: [scores[0], scores[1]], winner_index: scores[0] >= scores[1] ? 0 : 1 },
                     { label: 'Tok/s', values: [tps[0], tps[1]], winner_index: tps[0] >= tps[1] ? 0 : 1 }] } : null,
       ].filter(Boolean);
-      ctx.messages = [...ctx.messages, { role: 'user', content: text },
-        { role: 'assistant', content: '```ui\n' + JSON.stringify({ type: 'blocks', blocks }) + '\n```',
+      ctx.messages = [...ctx.messages, { id: makeMessageId(), role: 'user', content: text },
+        { id: makeMessageId(), role: 'assistant', content: '```ui\n' + JSON.stringify({ type: 'blocks', blocks }) + '\n```',
           thinking: '', done: true, isThinking: false, toolCalls: [] }];
       return;
     } catch { /* fall through to a normal send */ }
   }
 
-  // Build the messages array for the API, including image data if present
-  let apiMessages = [];
-  
-  // Add all previous messages up to but not including this one (skip our own placeholder)
-  const prevCount = Math.min(ctx.messages.length - 2, ctx.messages.length);
-  for (let i = 0; i < prevCount; i++) {
-    const m = ctx.messages[i];
-    if (m.role === 'user') {
-      apiMessages.push(buildUserContent(ctx, m));
-    } else if (m.role === 'tool') {
-      // Tool result message — include as-is
-      apiMessages.push({
-        role: 'tool',
-        tool_call_id: m.tool_call_id || '',
-        content: m.content || ''
-      });
-    } else if (m.role === 'assistant' && !ctx.isGenerating) {
-      // Check if this assistant message had tool calls
-      if (m.tool_calls && m.tool_calls.length) {
-        apiMessages.push({
-          role: 'assistant',
-          content: m.content || '',
-          tool_calls: m.tool_calls.map(tc => ({
-            id: tc.id,
-            type: 'function',
-            function: { name: tc.name || tc.function?.name, arguments: tc.arguments || tc.function?.arguments || '{}' }
-          }))
-        });
-      } else if (m.content || m.thinking) {
-        const contentParts = [];
-        if (m.thinking) contentParts.push({ type: 'text', text: `<think>${m.thinking}</think>\n${m.content}` });
-        else contentParts.push({ type: 'text', text: m.content || '' });
-        apiMessages.push({ role: 'assistant', content: contentParts.length === 1 ? contentParts[0].text : contentParts });
-      }
+  // Auto-compact before sending if Tier-1-pruned context exceeds configured threshold
+  const nCtx = ctx.contextInfo?.n_ctx;
+  if (ctx.autoCompact && nCtx && nCtx > 0) {
+    const est = estimateContextBreakdown(ctx, text);
+    const estTotal = est.total + (base64Image ? 1000 : 0);
+    if (estTotal >= (ctx.compactThreshold / 100) * nCtx) {
+      await compactConversation(ctx, { silent: true });
     }
   }
+
+  // Build API message history from ALL active messages (after summary boundary + Tier-1 pruning)
+  // without re-sending old <think> blocks.
+  const apiMessages = buildApiMessages(ctx.messages, ctx);
 
   // Add current user message (with image if present)
   const currentMsg = buildUserContent(ctx, { role: 'user', content: text, base64_image: base64Image });
   apiMessages.push(currentMsg);
 
-  // Now add the messages to local history and create assistant placeholder
+  // Now add the messages to local history and create assistant placeholder with stable IDs
+  const userMessageId = makeMessageId();
+  const assistantMessageId = makeMessageId();
   ctx.messages = [...ctx.messages, { 
+    id: userMessageId,
     role: 'user', 
     content: text,
     ...(base64Image ? { images: [base64Image] } : {})
   }];
-  const assistantMessageIndex = ctx.messages.length;
-  ctx.messages = [...ctx.messages, { role: 'assistant', content: '', thinking: '', isThinking: true, done: false, toolCalls: [], prompt: text }];
+  ctx.messages = [...ctx.messages, { id: assistantMessageId, role: 'assistant', content: '', thinking: '', isThinking: true, done: false, toolCalls: [], prompt: text }];
 
   // Build request body — include tool definitions if enabled
   const requestBody = {
@@ -443,17 +999,15 @@ export async function sendMessage(ctx) {
   }
 
   ctx.isGenerating = true;
-  // Inactivity watchdog: abort if no SSE bytes for 120s (heartbeats keep
-  // healthy tool rounds alive; a true stall becomes a visible error).
-  const stallCtrl = new AbortController();
-  let stallTimer = setTimeout(() => stallCtrl.abort(), 120000);
-  const bumpStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => stallCtrl.abort(), 120000); };
   try {
-    const response = await fetch(_api(ctx, 'chat_completions'), {
+    const response = await fetch('/api/chat/runs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody),
-      signal: stallCtrl.signal
+      body: JSON.stringify({
+        ...requestBody,
+        server: ctx.chatServer || 'primary',
+        assistant_message_id: assistantMessageId,
+      }),
     });
 
     if (!response.ok) {
@@ -461,158 +1015,32 @@ export async function sendMessage(ctx) {
       try {
         const data = await response.json();
         if (data && data.detail) detail = data.detail;
-      } catch (e) { /* not JSON — keep the generic message */ }
+      } catch (e) { /* not JSON — keep generic message */ }
       throw new Error(detail);
     }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let assistantText = '';
-    let assistantReasoning = '';
-    let isThinking = false;
-    let buffer = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bumpStall();
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-
-      // Save the last partial line back to the buffer
-      buffer = lines.pop();
-
-      for (const line of lines) {
-        const cleanLine = line.trim();
-        if (!cleanLine) continue;
-
-        // Unified parsing of llama.cpp response stream format
-        if (cleanLine.startsWith('data: ')) {
-          const dataStr = cleanLine.substring(6).trim();
-          if (dataStr === '[DONE]') continue;
-
-          try {
-            const parsed = JSON.parse(dataStr);
-
-            // ── Handle tool_call events from backend orchestration ──
-            if (parsed.type === 'tool_call') {
-              const tc = parsed.tool_call;
-              const updated = [...ctx.messages];
-              if (updated[assistantMessageIndex]) {
-                const toolCalls = updated[assistantMessageIndex].toolCalls || [];
-                toolCalls.push({
-                  id: tc.id,
-                  name: tc.function?.name || 'unknown',
-                  arguments: tc.function?.arguments || '{}',
-                  status: 'running'
-                });
-                updated[assistantMessageIndex] = { ...updated[assistantMessageIndex], toolCalls };
-                ctx.messages = updated;
-              }
-              continue;
-            }
-
-            if (parsed.type === 'tool_result_done') {
-              const updated = [...ctx.messages];
-              if (updated[assistantMessageIndex]) {
-                const toolCalls = (updated[assistantMessageIndex].toolCalls || []).map(tc => ({
-                  ...tc, status: 'done'
-                }));
-                updated[assistantMessageIndex] = { ...updated[assistantMessageIndex], toolCalls };
-                ctx.messages = updated;
-              }
-              continue;
-            }
-
-            // ── Tool history: persist tool_call/tool messages in context ──
-            if (parsed.type === 'tool_history') {
-              if (parsed.messages && parsed.messages.length) {
-                const updated = [...ctx.messages];
-                // Insert tool-chain messages right after the current assistant
-                // message (context only — never rendered: echoes would show as
-                // empty assistant bubbles / duplicate questions).
-                const insertAt = assistantMessageIndex + 1;
-                updated.splice(insertAt, 0, ...parsed.messages.map(m => ({ ...m, hidden: true })));
-                ctx.messages = updated;
-              }
-              continue;
-            }
-
-            // ── Replacement stream event (post-stream tool-XML correction) ──
-            if (parsed.type === 'replace_content') {
-              assistantText = '';
-              updateAssistantMessage(ctx, assistantMessageIndex, '', assistantReasoning, false, false);
-              continue;
-            }
-
-            // ── Q&A cache hit marker ──
-            if (parsed.cached) {
-              const updated = [...ctx.messages];
-              updated[assistantMessageIndex] = { ...updated[assistantMessageIndex], cached: true };
-              ctx.messages = updated;
-              continue;
-            }
-
-            // ── Timings metadata (tokens/s) ──
-            if (parsed.type === 'timings') {
-              if (parsed.timings) {
-                updateAssistantMeta(ctx, assistantMessageIndex, parsed.timings);
-              }
-              continue;
-            }
-
-            // ── Standard OpenAI / llama.cpp chat stream ──
-            // 1. OpenAI Chat Completion format: choice delta
-            const deltaContent = parsed.choices?.[0]?.delta?.content || '';
-            const deltaReasoning = parsed.choices?.[0]?.delta?.reasoning_content || '';
-            // 2. OpenAI Completion format: choice text
-            const textContent = parsed.choices?.[0]?.text || '';
-            // 3. Llama.cpp native completion format: content
-            const nativeContent = parsed.content || '';
-
-            if (deltaReasoning) {
-              assistantReasoning += deltaReasoning;
-              isThinking = true;
-              updateAssistantMessage(ctx, assistantMessageIndex, assistantText, assistantReasoning, isThinking, false);
-            } else {
-              const newText = deltaContent || textContent || nativeContent;
-              if (newText) {
-                assistantText += newText;
-                // Once standard output starts, if we were thinking, complete the thinking block
-                isThinking = false;
-                updateAssistantMessage(ctx, assistantMessageIndex, assistantText, assistantReasoning, isThinking, false);
-              }
-            }
-
-            // Extract timings metadata if available (usually at final chunk)
-            const timings = parsed.timings || parsed.usage;
-            if (timings) {
-              updateAssistantMeta(ctx, assistantMessageIndex, timings);
-            }
-          } catch (e) {
-            // Ignore partial or parsing errors in chunk
-          }
-        }
-      }
-    }
-
-    // Finish generation
-    updateAssistantMessage(ctx, assistantMessageIndex, assistantText, assistantReasoning, false, true);
-
+    const started = await response.json();
+    const runId = started.run_id;
+    _saveActiveRun({
+      runId,
+      lastSeq: 0,
+      assistantMessageId,
+      server: ctx.chatServer || 'primary',
+      prompt: text,
+    });
+    await _attachRunStream(ctx, runId, assistantMessageId, 0);
   } catch (e) {
-    const msg = e && e.name === 'AbortError'
-      ? 'Response stalled — no data for 120s. The request was cancelled; try again.'
-      : `Failed to fetch completion stream (${e.message}). Please ensure model is loaded.`;
-    updateAssistantMessage(ctx, assistantMessageIndex, `Error: ${msg}`, '', false, true);
-  } finally {
-    clearTimeout(stallTimer);
+    _saveActiveRun(null);
+    ctx.activeRunId = '';
     ctx.isGenerating = false;
-    ctx.shadowRoot.querySelector('textarea')?.focus();
+    updateAssistantMessage(ctx, assistantMessageId, `Error: ${e.message}. Please ensure model is loaded.`, '', false, true);
+    ctx.shadowRoot?.querySelector('textarea')?.focus();
   }
 }
 
-export function updateAssistantMessage(ctx, index, content, thinking = '', isThinking = false, done = false) {
+export function updateAssistantMessage(ctx, ref, content, thinking = '', isThinking = false, done = false) {
+  const index = _resolveMessageIndex(ctx, ref);
+  if (index === -1) return;
   const updated = [...ctx.messages];
   if (updated[index]) {
     updated[index] = { ...updated[index], content, thinking, isThinking, done };
@@ -620,23 +1048,53 @@ export function updateAssistantMessage(ctx, index, content, thinking = '', isThi
   }
 }
 
-export function updateAssistantMeta(ctx, index, timings) {
+export function updateAssistantMeta(ctx, ref, timings) {
+  const index = _resolveMessageIndex(ctx, ref);
+  if (index === -1) return;
   const updated = [...ctx.messages];
   if (updated[index]) {
-    let metaStr = '';
+    // Track latest exact telemetry for the context meter popover
+    const prevT = ctx.lastTimings || {};
+    const promptN = Number(timings.prompt_n ?? timings.prompt_tokens ?? prevT.prompt_n ?? 0);
+    const predictedN = Number(timings.predicted_n ?? timings.completion_tokens ?? prevT.predicted_n ?? 0);
+    const cacheN = Number(timings.cache_n ?? prevT.cache_n ?? 0);
+    const promptMs = Number(timings.prompt_ms ?? prevT.prompt_ms ?? 0);
+    const predictedMs = Number(timings.predicted_ms ?? prevT.predicted_ms ?? 0);
+    const nCtx = Number(timings.n_ctx ?? ctx.contextInfo?.n_ctx ?? 0) || null;
+    const toolRounds = timings.tool_rounds != null ? Number(timings.tool_rounds) : (prevT.tool_rounds ?? 0);
 
-    // Calculate tokens per second if statistics are available
-    if (timings.predicted_n && timings.predicted_ms) {
-      const tps = (timings.predicted_n / (timings.predicted_ms / 1000)).toFixed(1);
-      const evalTime = (timings.prompt_ms / 1000).toFixed(2);
-      metaStr = `${tps} t/s · Eval: ${evalTime}s`;
-    } else if (timings.completion_tokens && timings.prompt_tokens) {
-      // OpenAI-style usage dict fallback
-      metaStr = `Tokens: ${timings.prompt_tokens} in / ${timings.completion_tokens} out`;
+    ctx.lastTimings = {
+      prompt_n: promptN,
+      predicted_n: predictedN,
+      cache_n: cacheN,
+      prompt_ms: promptMs,
+      predicted_ms: predictedMs,
+      n_ctx: nCtx,
+      tool_rounds: toolRounds,
+      cumulative_prompt_tokens: timings.cumulative_prompt_tokens ?? prevT.cumulative_prompt_tokens ?? promptN,
+      cumulative_completion_tokens: timings.cumulative_completion_tokens ?? prevT.cumulative_completion_tokens ?? predictedN,
+      tps: (predictedN && predictedMs) ? (predictedN / (predictedMs / 1000)) : (prevT.tps ?? null),
+    };
+    if (nCtx && (!ctx.contextInfo || !ctx.contextInfo.n_ctx)) {
+      ctx.contextInfo = { ...(ctx.contextInfo || {}), n_ctx: nCtx };
     }
 
-    if (metaStr) {
-      updated[index] = { ...updated[index], meta: metaStr };
+    const parts = [];
+    if (timings.predicted_n && timings.predicted_ms) {
+      const tps = (timings.predicted_n / (timings.predicted_ms / 1000)).toFixed(1);
+      parts.push(`${tps} t/s`);
+      if (timings.prompt_ms) {
+        parts.push(`Eval ${(timings.prompt_ms / 1000).toFixed(2)}s`);
+      }
+      if (promptN > 0) {
+        parts.push(`${formatTokens(promptN + predictedN)} ctx`);
+      }
+    } else if (timings.completion_tokens && timings.prompt_tokens) {
+      parts.push(`Tokens: ${timings.prompt_tokens} in / ${timings.completion_tokens} out`);
+    }
+
+    if (parts.length) {
+      updated[index] = { ...updated[index], meta: parts.join(' · ') };
       ctx.messages = updated;
     }
   }
@@ -645,7 +1103,19 @@ export function updateAssistantMeta(ctx, index, timings) {
 export async function clearConversation(ctx) {
   const confirmed = await Confirm.show('Clear entire chat history?');
   if (confirmed) {
+    if (ctx.activeRunId) {
+      await cancelActiveRun(ctx);
+    }
     ctx.messages = [];
+    ctx.contextSummary = '';
+    ctx.compactedUpToId = '';
+    ctx.compactedCount = 0;
+    ctx.lastTimings = null;
+    ctx.activeSummaryText = '';
+    ctx.ctxPopoverOpen = false;
+    ctx.draftText = '';
+    _saveActiveRun(null);
     localStorage.removeItem('chat_history');
+    localStorage.removeItem('chat_compact_state');
   }
 }

@@ -18,9 +18,14 @@ log = logging.getLogger("rag.openui")
 MAX_DEPTH = 6
 
 CHART_BLOCK_TYPES = frozenset(
-    ("bar_chart", "pie_chart", "vertical_bar_chart", "line_chart")
+    ("bar_chart", "pie_chart", "vertical_bar_chart", "line_chart", "gantt_chart")
 )
 
+_GANTT_INTENT_RE = re.compile(
+    r"\b(?:gantt|timeline|schedule\s+chart|roadmap)\b"
+    r"|(?:ไทม์ไลน์|แกนต์|แผนงานแบบกราฟ)",
+    re.IGNORECASE,
+)
 _PIE_INTENT_RE = re.compile(
     r"\b(?:pie|donut|doughnut)\s+(?:chart|graph|plot|diagram)\b"
     r"|\b(?:as|into|with|make|draw|show|plot)\s+(?:a\s+)?(?:pie|donut|doughnut)\b",
@@ -42,7 +47,7 @@ _BAR_INTENT_RE = re.compile(
 
 
 def detect_chart_intent(query: str) -> str | None:
-    """Return 'pie', 'line', 'bar', or None for a user message.
+    """Return 'gantt', 'pie', 'line', 'bar', or None for a user message.
 
     Uses word boundaries and chart phrasing to avoid false positives on words
     like 'piece', 'pipeline', 'online', 'baseline', 'toolbar', 'sidebar', etc.
@@ -50,6 +55,8 @@ def detect_chart_intent(query: str) -> str | None:
     q = (query or "").strip()
     if not q:
         return None
+    if _GANTT_INTENT_RE.search(q):
+        return "gantt"
     if _PIE_INTENT_RE.search(q):
         return "pie"
     if _LINE_INTENT_RE.search(q):
@@ -222,6 +229,75 @@ def _bar_ok(b) -> bool:
     return valid > 0
 
 
+_GANTT_DATE_RE = re.compile(
+    r"^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}(?::\d{2})?)$"
+)
+
+
+def _gantt_time_key(v) -> str | None:
+    if v is None or isinstance(v, bool):
+        return None
+    s = str(v).strip()
+    if not s:
+        return None
+    # Strip trailing Z / timezone offset for simple validation/ordering
+    s_core = re.sub(r"(?:Z|[+-]\d{2}:?\d{2})$", "", s).strip()
+    if _GANTT_DATE_RE.match(s_core):
+        return s_core.replace("/", "-")
+    return None
+
+
+def _normalize_gantt(b):
+    """Normalize gantt_chart aliases and drop invalid rows safely."""
+    if not isinstance(b, dict) or b.get("type") != "gantt_chart":
+        return b
+    raw_items = b.get("items") or b.get("tasks") or b.get("events") or b.get("activities") or b.get("schedule")
+    if not isinstance(raw_items, list):
+        return dict(b, items=[])
+    clean_items = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        label = raw.get("label") or raw.get("name") or raw.get("task") or raw.get("title") or raw.get("activity") or raw.get("event")
+        start_raw = raw.get("start") or raw.get("start_date") or raw.get("from") or raw.get("begin") or raw.get("date")
+        end_raw = raw.get("end") or raw.get("end_date") or raw.get("to") or raw.get("finish") or raw.get("due")
+        start = _gantt_time_key(start_raw)
+        if not label or not start:
+            continue
+        end = _gantt_time_key(end_raw) if end_raw else None
+        milestone = bool(raw.get("milestone")) or (end is None)
+        if end is None:
+            end = start
+        elif len(start) == len(end) and end < start:
+            start, end = end, start
+        item = {"label": str(label).strip(), "start": start, "end": end}
+        if milestone:
+            item["milestone"] = True
+        group = raw.get("group") or raw.get("category") or raw.get("ship") or raw.get("phase") or raw.get("section")
+        if group:
+            item["group"] = str(group).strip()
+        status = raw.get("status")
+        if isinstance(status, str) and status.strip():
+            item["status"] = status.strip().lower()
+        prog = _to_float(raw.get("progress"))
+        if prog is not None:
+            item["progress"] = max(0.0, min(100.0, prog))
+        note = raw.get("note") or raw.get("notes") or raw.get("description")
+        if isinstance(note, str) and note.strip():
+            item["note"] = note.strip()
+        clean_items.append(item)
+    out = dict(b)
+    out["items"] = clean_items
+    return out
+
+
+def _gantt_ok(b) -> bool:
+    items = b.get("items")
+    return isinstance(items, list) and bool(items) and all(
+        isinstance(i, dict) and i.get("label") and i.get("start") for i in items
+    )
+
+
 def _chart_items(data):
     out = []
     for d in data or []:
@@ -246,6 +322,8 @@ def _chart_items(data):
 def _normalize_chart(b):
     """Loose chart shapes: data[] → items / labels+series; coerce numeric strings."""
     t = b.get("type")
+    if t == "gantt_chart":
+        return _normalize_gantt(b)
     if t not in CHART_BLOCK_TYPES:
         return b
     data = b.get("data") or b.get("values") or b.get("points")
@@ -304,6 +382,7 @@ _BLOCK_CHECKS = {
     "tabs": lambda b: isinstance(b.get("tabs"), list) and all(
         isinstance(t, dict) and isinstance(t.get("blocks"), list) for t in b["tabs"]),
     "bar_chart": _bar_ok,
+    "gantt_chart": _gantt_ok,
 }
 
 
@@ -383,6 +462,7 @@ def parse_ui_response(text: str) -> dict:
     """Validate a response that may carry one or more UI fences.
 
     Returns {"mode": "markdown"|"openui", "text": str, "payload": node|None}.
+    Multiple valid block fences are merged in order (matching the frontend renderer).
     On invalid/missing/malformed UI payload, `mode` is "markdown" and the broken
     block is stripped from `text`.
     """
@@ -391,25 +471,27 @@ def parse_ui_response(text: str) -> dict:
     stripped, raw = _extract_ui_fence(text)
     if raw is None:
         return {"mode": "markdown", "text": text, "payload": None}
-    payload = None
+    merged_blocks: list = []
+    other_payload = None
     while raw is not None:
         try:
             obj = json.loads(raw)
             obj = _normalize_chart_obj(obj)
             if isinstance(obj, dict) and (obj.get("type") == "blocks" or isinstance(obj.get("blocks"), list)):
                 obj.setdefault("type", "blocks")
-                candidate = {"type": "blocks", "blocks": _validate_blocks(obj)}
+                merged_blocks.extend(_validate_blocks(obj))
             elif isinstance(obj, dict) and obj.get("type") in _BLOCK_CHECKS:
-                candidate = {"type": "blocks", "blocks": _validate_blocks({"type": "blocks", "blocks": [obj]})}
+                merged_blocks.extend(_validate_blocks({"type": "blocks", "blocks": [obj]}))
             else:
-                candidate = _validate_node(obj)
-            payload = candidate  # last valid block wins
+                other_payload = _validate_node(obj)
         except (json.JSONDecodeError, ValueError, TypeError) as e:
             log.warning("OpenUI payload invalid (%s) — falling back to Markdown", e)
         stripped, raw = _extract_ui_fence(stripped)
-    if payload is None:
-        return {"mode": "markdown", "text": stripped, "payload": None}
-    return {"mode": "openui", "text": stripped, "payload": payload}
+    if merged_blocks:
+        return {"mode": "openui", "text": stripped, "payload": {"type": "blocks", "blocks": merged_blocks}}
+    if other_payload is not None:
+        return {"mode": "openui", "text": stripped, "payload": other_payload}
+    return {"mode": "markdown", "text": stripped, "payload": None}
 
 
 def has_valid_chart_block(text: str) -> bool:

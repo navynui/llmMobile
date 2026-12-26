@@ -20,7 +20,7 @@ from utils.bench_log import BENCHMARK_LOG_DIR, BENCHMARK_EXECUTION_LOG, _rotate_
 from models.requests import (
     ModelsIniRequest, ModelActionRequest, GenerateRequest, MkdirRequest,
     MoveRequest, DeleteRequest, DownloadRequest, BenchmarkRunRequest,
-    BenchmarkQueueRequest, TemperatureSweepRequest, JudgeRequest
+    BenchmarkQueueRequest, TemperatureSweepRequest, JudgeRequest, CompactRequest
 )
 # ── Service imports ─────────────────────────────────────────────────────────────
 from services.docker_svc import (
@@ -42,6 +42,11 @@ from services.model_svc import (
     get_vision_capabilities_strata,
 )
 from services.chat_svc import proxy_chat, proxy_chat_mini, proxy_chat_strata
+from services.chat_jobs import (
+    start_chat_run, get_chat_run, get_active_chat_run,
+    cancel_chat_run, stream_chat_run,
+)
+from services.context_svc import get_server_context_info, compact_messages
 
 from services.tools import chat_with_tools
 from services.sse_svc import stream_status, startup as sse_startup, broadcast_notification
@@ -292,6 +297,51 @@ async def route_proxy_chat_strata(request: Request):
     if "tools" in data:
         return await chat_with_tools(request, get_strata_url())
     return await proxy_chat_strata(request)
+
+
+@app.get("/api/chat/context-info")
+async def route_get_chat_context_info(server: str = "primary"):
+    return await get_server_context_info(server)
+
+
+@app.post("/api/chat/compact")
+async def route_compact_chat(req: CompactRequest):
+    return await compact_messages(
+        server=req.server,
+        messages=req.messages,
+        model=req.model,
+        existing_summary=req.existing_summary,
+    )
+
+
+@app.post("/api/chat/runs")
+async def route_start_chat_run(request: Request):
+    body = await request.body()
+    try:
+        data = json.loads(body) if body else {}
+    except Exception:
+        data = {}
+    return await start_chat_run(data)
+
+
+@app.get("/api/chat/runs/active")
+async def route_get_active_chat_run():
+    return get_active_chat_run()
+
+
+@app.get("/api/chat/runs/{run_id}")
+async def route_get_chat_run(run_id: str):
+    return get_chat_run(run_id)
+
+
+@app.get("/api/chat/runs/{run_id}/stream")
+async def route_stream_chat_run(run_id: str, since: int = 0):
+    return await stream_chat_run(run_id, since=since)
+
+
+@app.post("/api/chat/runs/{run_id}/cancel")
+async def route_cancel_chat_run(run_id: str):
+    return await cancel_chat_run(run_id)
 
 
 # ───────────────────────────────────────────────

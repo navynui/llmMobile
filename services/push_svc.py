@@ -79,7 +79,7 @@ def _save_subscriptions():
     except Exception:
         pass
 
-def _send_push_notification(title: str, body: str):
+def _send_push_notification(title: str, body: str, url: str | None = None, tag: str | None = None):
     global _push_subscriptions
     if not HAS_WEBPUSH or VAPID_PRIVATE_KEY == "DEV_FALLBACK_KEY":
         print(f"[Push Notifications] Push not configured/available. Logging: {title} - {body}")
@@ -89,11 +89,17 @@ def _send_push_notification(title: str, body: str):
         "sub": "mailto:admin@localhost"
     }
 
+    payload = {"title": title, "body": body}
+    if url:
+        payload["url"] = url
+    if tag:
+        payload["tag"] = tag
+
     for sub in list(_push_subscriptions):
         try:
             webpush(
                 subscription_info=sub,
-                data=json.dumps({"title": title, "body": body}),
+                data=json.dumps(payload),
                 vapid_private_key=VAPID_PRIVATE_KEY,
                 vapid_claims=vapid_claims
             )
@@ -136,6 +142,6 @@ def unsubscribe(endpoint: str):
     _push_subscriptions = [s for s in _push_subscriptions if s.get("endpoint") != endpoint]
     _save_subscriptions()
 
-def send_push(title: str, body: str):
+def send_push(title: str, body: str, url: str | None = None, tag: str | None = None):
     """Public wrapper for sending a push notification."""
-    _send_push_notification(title, body)
+    _send_push_notification(title, body, url=url, tag=tag)

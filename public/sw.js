@@ -1,4 +1,4 @@
-const CACHE_NAME = 'llm-mobile-v40';
+const CACHE_NAME = 'llm-mobile-v42';
 const ASSETS = [
   '/',
   '/index.html',
@@ -100,7 +100,7 @@ self.addEventListener('push', (event) => {
     data: {
       url: data.url || '/#/generate'
     },
-    tag: 'task-notification'
+    tag: data.tag || 'task-notification'
   };
 
   event.waitUntil(

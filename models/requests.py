@@ -82,3 +82,10 @@ class TemperatureSweepRequest(BaseModel):
 class JudgeRequest(BaseModel):
     run_id: Optional[str] = None
     judge_model_id: Optional[str] = None
+
+
+class CompactRequest(BaseModel):
+    server: str = "primary"
+    model: Optional[str] = None
+    messages: list = []
+    existing_summary: Optional[str] = None

@@ -32,6 +32,10 @@ export const appStyles = css`
       overflow: hidden;
     }
 
+    [hidden] {
+      display: none !important;
+    }
+
     /* Update Banner */
     .update-banner {
       background: var(--primary);

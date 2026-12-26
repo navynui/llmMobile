@@ -1,6 +1,91 @@
 import { html } from 'lit';
 import * as logic from './_logic.js';
 
+function _renderContextBar(ctx) {
+  const est = logic.estimateContextBreakdown(ctx, ctx.draftText || '');
+  const nCtx = ctx.contextInfo?.n_ctx || null;
+  const exactTotal = (ctx.lastTimings && !ctx.draftText && ctx.lastTimings.prompt_n > 0)
+    ? (ctx.lastTimings.prompt_n + (ctx.lastTimings.predicted_n || 0))
+    : null;
+  // Use the higher of exact last-turn total or current draft+history estimate when estimating live growth
+  const used = exactTotal != null ? exactTotal : est.total;
+  const isApprox = exactTotal == null;
+  const pct = nCtx ? Math.min(100, Math.round((used / nCtx) * 100)) : 0;
+  const level = !nCtx ? 'neutral' : (pct > 80 ? 'danger' : (pct >= 60 ? 'warn' : 'ok'));
+  const t = ctx.lastTimings;
+  const kvPct = (t && t.prompt_n > 0 && t.cache_n >= 0)
+    ? `${Math.round((t.cache_n / Math.max(1, t.prompt_n)) * 100)}% (${logic.formatTokens(t.cache_n)}/${logic.formatTokens(t.prompt_n)})`
+    : '—';
+
+  return html`
+    <div class="ctx-strip">
+      <button
+        class="ctx-pill ${level}"
+        type="button"
+        @click="${() => { ctx.ctxPopoverOpen = !ctx.ctxPopoverOpen; }}"
+        title="Context window usage & compaction controls"
+      >
+        <span class="ctx-pill-text">
+          ${ctx.isCompacting ? '🗜️ Compacting…' : `Ctx ${isApprox ? '~' : ''}${logic.formatTokens(used)} / ${nCtx ? logic.formatTokens(nCtx) : '—'}${nCtx ? ` · ${pct}%` : ''}`}
+        </span>
+        <span class="ctx-progress-track">
+          <span class="ctx-progress-fill ${level}" style="width: ${nCtx ? pct : 0}%;"></span>
+        </span>
+      </button>
+      ${ctx.contextSummary ? html`<span class="ctx-summary-badge" title="Earlier turns compacted into a rolling summary">🗜️ ${ctx.compactedCount || 0}</span>` : ''}
+
+      ${ctx.ctxPopoverOpen ? html`
+        <div class="ctx-popover">
+          <div class="ctx-pop-header">
+            <span>Context Window${ctx.contextInfo?.model ? ` · ${ctx.contextInfo.model}` : ''}</span>
+            <button class="ctx-pop-close" type="button" @click="${() => { ctx.ctxPopoverOpen = false; }}">✕</button>
+          </div>
+          <div class="ctx-pop-grid">
+            <span class="k">System & tools</span><span class="v">${logic.formatTokens(est.system)}</span>
+            <span class="k">Conversation</span><span class="v">${logic.formatTokens(est.conversation)}</span>
+            <span class="k">Tool payloads</span><span class="v">${logic.formatTokens(est.toolPayloads)}</span>
+            <span class="k">Draft</span><span class="v">${logic.formatTokens(est.draft)}</span>
+          </div>
+          <div class="ctx-pop-divider"></div>
+          <div class="ctx-pop-grid">
+            <span class="k">Decode speed</span><span class="v">${t?.tps ? `${t.tps.toFixed(1)} t/s` : '—'}</span>
+            <span class="k">Prompt eval</span><span class="v">${t?.prompt_ms ? `${(t.prompt_ms / 1000).toFixed(2)}s` : '—'}</span>
+            <span class="k">KV cache hit</span><span class="v">${kvPct}</span>
+            <span class="k">Last tool rounds</span><span class="v">${t?.tool_rounds ?? '—'}</span>
+          </div>
+          <div class="ctx-pop-divider"></div>
+          <div class="ctx-pop-controls">
+            <button
+              class="ctx-compact-btn"
+              type="button"
+              ?disabled="${ctx.isCompacting || ctx.isGenerating}"
+              @click="${() => logic.compactConversation(ctx)}"
+            >${ctx.isCompacting ? 'Compacting…' : '🗜️ Compact now'}</button>
+            <label class="ctx-toggle">
+              <input
+                type="checkbox"
+                ?checked="${ctx.autoCompact}"
+                @change="${(e) => { ctx.autoCompact = e.target.checked; logic.saveCompactPrefs(ctx); }}"
+              />
+              <span>Auto-compact</span>
+            </label>
+            <select
+              class="ctx-threshold"
+              .value="${String(ctx.compactThreshold)}"
+              @change="${(e) => { ctx.compactThreshold = Number(e.target.value); logic.saveCompactPrefs(ctx); }}"
+              title="Auto-compact threshold"
+            >
+              <option value="70" ?selected="${ctx.compactThreshold === 70}">70%</option>
+              <option value="75" ?selected="${ctx.compactThreshold === 75}">75%</option>
+              <option value="85" ?selected="${ctx.compactThreshold === 85}">85%</option>
+            </select>
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
 export function renderChat(ctx) {
   return html`
     ${ctx.showReloadBanner ? html`
@@ -15,9 +100,9 @@ export function renderChat(ctx) {
       <!-- Server selector -->
       <div class="server-bar" style="display: flex; gap: 6px; padding: 8px 16px; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.06);">
         <span class="server-label" style="font-size: 0.75rem; color: var(--text-muted); font-weight: 500;">Chat Server:</span>
-        <button style="padding: 4px 12px; font-size: 0.75rem; font-weight: 600; border-radius: var(--radius-full); cursor: pointer; border: 1px solid ${ctx.chatServer === 'primary' ? 'var(--primary)' : 'rgba(255,255,255,0.1)'}; background: ${ctx.chatServer === 'primary' ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.04)'}; color: ${ctx.chatServer === 'primary' ? '#a5b4fc' : 'var(--text-secondary)'};" @click="${() => { ctx.chatServer = 'primary'; logic.checkVisionSupport(ctx); logic.checkModelStatus(ctx); logic.fetchAvailableModels(ctx); }}">Primary</button>
-        <button style="padding: 4px 12px; font-size: 0.75rem; font-weight: 600; border-radius: var(--radius-full); cursor: pointer; border: 1px solid ${ctx.chatServer === 'mini' ? 'var(--primary)' : 'rgba(255,255,255,0.1)'}; background: ${ctx.chatServer === 'mini' ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.04)'}; color: ${ctx.chatServer === 'mini' ? '#a5b4fc' : 'var(--text-secondary)'};" @click="${() => { ctx.chatServer = 'mini'; logic.checkVisionSupport(ctx); logic.checkModelStatus(ctx); logic.fetchAvailableModels(ctx); }}">Secondary</button>
-        <button style="padding: 4px 12px; font-size: 0.75rem; font-weight: 600; border-radius: var(--radius-full); cursor: pointer; border: 1px solid ${ctx.chatServer === 'strata' ? 'var(--primary)' : 'rgba(255,255,255,0.1)'}; background: ${ctx.chatServer === 'strata' ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.04)'}; color: ${ctx.chatServer === 'strata' ? '#a5b4fc' : 'var(--text-secondary)'};" @click="${() => { ctx.chatServer = 'strata'; logic.checkVisionSupport(ctx); logic.checkModelStatus(ctx); logic.fetchAvailableModels(ctx); }}">Strata</button>
+        <button style="padding: 4px 12px; font-size: 0.75rem; font-weight: 600; border-radius: var(--radius-full); cursor: pointer; border: 1px solid ${ctx.chatServer === 'primary' ? 'var(--primary)' : 'rgba(255,255,255,0.1)'}; background: ${ctx.chatServer === 'primary' ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.04)'}; color: ${ctx.chatServer === 'primary' ? '#a5b4fc' : 'var(--text-secondary)'};" @click="${() => { ctx.chatServer = 'primary'; ctx.lastTimings = null; logic.checkVisionSupport(ctx); logic.checkModelStatus(ctx); logic.fetchAvailableModels(ctx); logic.fetchContextInfo(ctx); }}">Primary</button>
+        <button style="padding: 4px 12px; font-size: 0.75rem; font-weight: 600; border-radius: var(--radius-full); cursor: pointer; border: 1px solid ${ctx.chatServer === 'mini' ? 'var(--primary)' : 'rgba(255,255,255,0.1)'}; background: ${ctx.chatServer === 'mini' ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.04)'}; color: ${ctx.chatServer === 'mini' ? '#a5b4fc' : 'var(--text-secondary)'};" @click="${() => { ctx.chatServer = 'mini'; ctx.lastTimings = null; logic.checkVisionSupport(ctx); logic.checkModelStatus(ctx); logic.fetchAvailableModels(ctx); logic.fetchContextInfo(ctx); }}">Secondary</button>
+        <button style="padding: 4px 12px; font-size: 0.75rem; font-weight: 600; border-radius: var(--radius-full); cursor: pointer; border: 1px solid ${ctx.chatServer === 'strata' ? 'var(--primary)' : 'rgba(255,255,255,0.1)'}; background: ${ctx.chatServer === 'strata' ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.04)'}; color: ${ctx.chatServer === 'strata' ? '#a5b4fc' : 'var(--text-secondary)'};" @click="${() => { ctx.chatServer = 'strata'; ctx.lastTimings = null; logic.checkVisionSupport(ctx); logic.checkModelStatus(ctx); logic.fetchAvailableModels(ctx); logic.fetchContextInfo(ctx); }}">Strata</button>
         <button style="padding: 4px 10px; font-size: 0.75rem; font-weight: 600; border-radius: var(--radius-full); cursor: pointer; border: 1px solid ${ctx.toolsEnabled ? 'var(--primary)' : 'rgba(255,255,255,0.1)'}; background: ${ctx.toolsEnabled ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.04)'}; color: ${ctx.toolsEnabled ? '#a5b4fc' : 'var(--text-secondary)'}; margin-left: 8px;" @click="${() => { ctx.toolsEnabled = !ctx.toolsEnabled; }}" title="Enable AI tools (web search, file operations)">
           🛠️ Tools ${ctx.toolsEnabled ? 'ON' : 'OFF'}
         </button>
@@ -48,7 +133,15 @@ export function renderChat(ctx) {
           <h3 style="font-family: var(--font-title); color: var(--text-secondary); margin-bottom: 8px;">LLM Chatbox</h3>
           <p style="font-size: 0.85rem; line-height: 1.4;">Send a message to interact with the currently loaded GGUF model in VRAM.</p>
         </div>
-      ` : ctx.messages.filter(m => (m.role === 'user' || m.role === 'assistant') && !m.hidden).map((m, idx) => {
+      ` : ctx.messages.filter(m => (m.role === 'user' || m.role === 'assistant' || m.role === 'system_divider') && !m.hidden).map((m, idx) => {
+          if (m.role === 'system_divider') {
+            return html`
+              <div class="compacted-divider">
+                <span>🗜️ Compacted ${m.count || 0} earlier messages (~${logic.formatTokens(m.beforeTokens)} → ${logic.formatTokens(m.afterTokens)} tokens)</span>
+                ${m.summary ? html`<button class="ctx-view-btn" type="button" @click="${() => { ctx.activeSummaryText = m.summary; }}">View summary</button>` : ''}
+              </div>
+            `;
+          }
           const hasImages = m.images && m.images.length > 0;
           return html`
             ${hasImages ? html`
@@ -87,8 +180,8 @@ export function renderChat(ctx) {
                             </div>
                           ` : ''}
                           ${response ? html`<div .innerHTML="${logic.formatMessage(ctx, response, { prompt: m.prompt, done: m.done })}"></div>` : ''}
-                          ${m.done && response ? html`<div style="display:flex; gap:6px; margin-top:4px;">
-                            ${m.cached ? html`<span class="pill" style="font-size:0.6rem; padding:1px 8px;">⚡ Cached</span>` : ''}
+                          ${m.done && response ? html`<div style="display:flex; gap:6px; margin-top:4px; align-items:center;">
+                            ${m.cached ? html`<span class="pill" style="font-size:0.6rem; padding:1px 8px;">⚡ Cached${m.cacheAgeS != null ? ` · ${logic.formatCacheAge(m.cacheAgeS)}` : ''}</span>` : ''}
                             ${m.prompt && ctx.ragEnabled ? html`<button class="prompt-gen-btn" title="Regenerate (bypass Q&A cache)" @click="${() => { ctx.regeneratePrompt = m.prompt; ctx.bypassCache = true; logic.sendMessage(ctx); }}">↻</button>` : ''}
                           </div>` : ''}
                           ${response && m.done ? logic.extractPrompts(response).map((p, i) => html`
@@ -121,6 +214,20 @@ export function renderChat(ctx) {
           `;
         })}
     </div>
+
+${_renderContextBar(ctx)}
+
+${ctx.activeSummaryText ? html`
+  <div class="ctx-summary-backdrop" @click="${() => { ctx.activeSummaryText = ''; }}">
+    <div class="ctx-summary-card" @click="${(e) => e.stopPropagation()}">
+      <div class="ctx-pop-header">
+        <span>🗜️ Compacted Context Summary</span>
+        <button class="ctx-pop-close" type="button" @click="${() => { ctx.activeSummaryText = ''; }}">✕</button>
+      </div>
+      <pre class="ctx-summary-pre">${ctx.activeSummaryText}</pre>
+    </div>
+  </div>
+` : ''}
 
 <div class="input-bar">
       <!-- Image upload button (hidden when not vision-capable) -->
@@ -166,14 +273,25 @@ export function renderChat(ctx) {
         @keydown="${(e) => logic.handleKeyDown(ctx, e)}"
         ?disabled="${ctx.isGenerating}"
       ></textarea>
-      <button
-        class="send-btn"
-        style="font-size: 16px;"
-        @click="${() => logic.sendMessage(ctx)}"
-        ?disabled="${ctx.isGenerating || (ctx.imageAttachment && !ctx.shadowRoot.querySelector('textarea')?.value.trim())}"
-      >
-        ➔
-      </button>
+      ${ctx.isGenerating && ctx.activeRunId ? html`
+        <button
+          class="send-btn"
+          style="font-size: 14px; background: rgba(244, 63, 94, 0.85); box-shadow: 0 4px 10px rgba(244, 63, 94, 0.25);"
+          @click="${() => logic.cancelActiveRun(ctx)}"
+          title="Stop generation"
+        >
+          ⏹
+        </button>
+      ` : html`
+        <button
+          class="send-btn"
+          style="font-size: 16px;"
+          @click="${() => logic.sendMessage(ctx)}"
+          ?disabled="${ctx.isGenerating || (ctx.imageAttachment && !ctx.shadowRoot.querySelector('textarea')?.value.trim())}"
+        >
+          ➔
+        </button>
+      `}
     </div>
   `;
 }

@@ -16,7 +16,8 @@ export class LlmApp extends LitElement {
     sseConnected: { type: Boolean },
     updateAvailable: { type: Boolean },
     queue: { type: Array },
-    toastMessage: { type: String }
+    toastMessage: { type: String },
+    chatVisited: { type: Boolean }
   };
 
   static styles = appStyles;
@@ -30,6 +31,7 @@ export class LlmApp extends LitElement {
     this.evtSource = null;
     this.queue = [];
     this.toastMessage = '';
+    this.chatVisited = false;
     this.queueSse = null;
     this.toastTimeout = null;
     this.handleRouteBound = () => this.handleRoute();

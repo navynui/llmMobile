@@ -31,6 +31,8 @@ async def proxy_chat(request: Request):
         data["model"] = await _get_loaded_model() or "default"
     else:
         data["model"] = await _get_preset_id_for_model(data["model"])
+    if data.get("stream", True) and "stream_options" not in data:
+        data["stream_options"] = {"include_usage": True}
     body = json.dumps(data).encode()
 
     async def _stream():
@@ -71,6 +73,8 @@ async def proxy_chat_mini(request: Request):
         data["model"] = await _get_loaded_mini_model() or "default"
     else:
         data["model"] = await _get_preset_id_for_model(data["model"])
+    if data.get("stream", True) and "stream_options" not in data:
+        data["stream_options"] = {"include_usage": True}
     body = json.dumps(data).encode()
 
     async def _stream():
@@ -132,6 +136,8 @@ async def proxy_chat_strata(request: Request):
     # Qwen4-35B-A3B's thinking level: `low` unless the request names one (see utils.common).
     from utils.common import strata_effort_default
     data = strata_effort_default(data)
+    if data.get("stream", True) and "stream_options" not in data:
+        data["stream_options"] = {"include_usage": True}
     body = json.dumps(data).encode()
 
     async def _stream():

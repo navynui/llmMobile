@@ -38,6 +38,98 @@ const BADGE_COLORS = {
 const GRID_COLOR = 'rgba(255,255,255,0.08)';
 const TICK_COLOR = '#94a3b8';
 const LABEL_COLOR = '#cbd5e1';
+const STATUS_COLORS = {
+  done: '#10b981', completed: '#10b981', finished: '#10b981', เสร็จ: '#10b981',
+  in_progress: '#3b82f6', active: '#3b82f6', ongoing: '#3b82f6', running: '#3b82f6', กำลังทำ: '#3b82f6',
+  delayed: '#f59e0b', warning: '#f59e0b', at_risk: '#f59e0b', ล่าช้า: '#f59e0b',
+  milestone: '#a855f7',
+  blocked: '#f43f5e', overdue: '#f43f5e', critical: '#f43f5e', error: '#f43f5e', ยกเลิก: '#f43f5e',
+  planned: '#818cf8', pending: '#818cf8', todo: '#818cf8',
+};
+
+const DAY_MS = 86400000;
+const HOUR_MS = 3600000;
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// Local-time date/time parser (avoids UTC shift on date-only YYYY-MM-DD strings).
+function parseGanttMs(raw, refDay) {
+  if (!raw || typeof raw !== 'string') return null;
+  const s = raw.replace(/(?:Z|[+-]\d{2}:?\d{2})$/, '').trim();
+  const dt = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (dt) {
+    const [, y, mo, d, h, mi, sec] = dt;
+    return {
+      ms: new Date(+y, +mo - 1, +d, +(h || 0), +(mi || 0), +(sec || 0)).getTime(),
+      hasTime: h !== undefined,
+    };
+  }
+  const tm = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (tm) {
+    const base = refDay || new Date();
+    return {
+      ms: new Date(base.getFullYear(), base.getMonth(), base.getDate(), +tm[1], +tm[2], +(tm[3] || 0)).getTime(),
+      hasTime: true,
+    };
+  }
+  return null;
+}
+
+function fmtGanttDuration(ms, isMilestone) {
+  if (isMilestone || ms <= 0) return 'milestone';
+  const mins = Math.round(ms / 60000);
+  if (mins < 60) return `${mins}m`;
+  if (mins < 24 * 60) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m ? `${h}h ${m}m` : `${h}h`;
+  }
+  const days = Math.round((ms / DAY_MS) * 10) / 10;
+  return `${days}d`;
+}
+
+function buildGanttTicks(minMs, maxMs, hasTimeOnly) {
+  const span = Math.max(HOUR_MS, maxMs - minMs);
+  const ticks = [];
+  if (span <= 24 * HOUR_MS || hasTimeOnly) {
+    const stepH = span <= 6 * HOUR_MS ? 1 : (span <= 14 * HOUR_MS ? 2 : 3);
+    const start = new Date(minMs);
+    start.setMinutes(0, 0, 0);
+    for (let t = start.getTime(); t <= maxMs + 1; t += stepH * HOUR_MS) {
+      if (t >= minMs - 1) {
+        const d = new Date(t);
+        ticks.push({ ms: t, label: `${String(d.getHours()).padStart(2, '0')}:00` });
+      }
+    }
+  } else if (span <= 14 * DAY_MS) {
+    const stepD = span <= 7 * DAY_MS ? 1 : 2;
+    const start = new Date(minMs);
+    start.setHours(0, 0, 0, 0);
+    for (let t = start.getTime(); t <= maxMs + 1; t += stepD * DAY_MS) {
+      if (t >= minMs - 1) {
+        const d = new Date(t);
+        ticks.push({ ms: t, label: `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}` });
+      }
+    }
+  } else if (span <= 90 * DAY_MS) {
+    const start = new Date(minMs);
+    start.setHours(0, 0, 0, 0);
+    for (let t = start.getTime(); t <= maxMs + 1; t += 7 * DAY_MS) {
+      const d = new Date(t);
+      ticks.push({ ms: t, label: `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}` });
+    }
+  } else {
+    const start = new Date(minMs);
+    start.setDate(1);
+    start.setHours(0, 0, 0, 0);
+    const cur = new Date(start);
+    while (cur.getTime() <= maxMs + 1) {
+      ticks.push({ ms: cur.getTime(), label: `${MONTH_NAMES[cur.getMonth()]} ${String(cur.getFullYear()).slice(2)}` });
+      cur.setMonth(cur.getMonth() + 1);
+    }
+  }
+  return ticks.length ? ticks : [{ ms: minMs, label: '' }];
+}
+
 const FONT_FAMILY = 'Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
 function withAlpha(hex, alpha) {
@@ -153,12 +245,14 @@ export class OpenUiRenderer extends LitElement {
   _activeTab = 0;
   _hi = -1;
   _tableState = {};
+  _ganttSelected = {};
 
   static properties = {
     payload: { type: Object },
     _activeTab: { state: true },
     _hi: { state: true },
     _tableState: { state: true },
+    _ganttSelected: { state: true },
   };
 
   constructor() {
@@ -275,6 +369,7 @@ export class OpenUiRenderer extends LitElement {
       case 'line_chart': return this._lineChart(block);
       case 'vertical_bar_chart': return this._vBarChart(block);
       case 'pie_chart': return this._pieChart(block);
+      case 'gantt_chart': return this._ganttChart(block);
       case 'tabs': return this._tabs(block, depth);
       default: return '';
     }
@@ -775,6 +870,162 @@ export class OpenUiRenderer extends LitElement {
         })}
       </div>
     </div>`);
+  }
+
+  _ganttChart(block) {
+    const rawItems = Array.isArray(block.items) ? block.items : [];
+    if (!rawItems.length) return '';
+    const ganttKey = `g${this._tableSeq++}`;
+
+    // Determine shared reference date for any time-only (HH:MM) entries
+    let refDay = new Date();
+    for (const it of rawItems) {
+      const p = parseGanttMs(it?.start, null);
+      if (p && !/^\d{1,2}:\d{2}/.test(String(it.start).trim())) {
+        refDay = new Date(p.ms);
+        break;
+      }
+    }
+
+    const parsed = [];
+    let hasTimeOnly = false;
+    let hasDateTime = false;
+    for (const it of rawItems) {
+      const ps = parseGanttMs(it?.start, refDay);
+      if (!ps) continue;
+      if (/^\d{1,2}:\d{2}/.test(String(it.start).trim())) hasTimeOnly = true;
+      if (ps.hasTime) hasDateTime = true;
+      const pe = it?.end ? parseGanttMs(it.end, refDay) : null;
+      let startMs = ps.ms;
+      let endMs = pe ? pe.ms : startMs;
+      const isDateOnlyBar = !ps.hasTime && (!pe || !pe.hasTime) && !it.milestone && endMs >= startMs;
+      const explicitMilestone = Boolean(it.milestone) || (!pe);
+      if (endMs < startMs) [startMs, endMs] = [endMs, startMs];
+      // Date-only multi-day bars are visually inclusive of their end day
+      const visualEndMs = (!explicitMilestone && isDateOnlyBar) ? endMs + DAY_MS : endMs;
+      const isMilestone = explicitMilestone || visualEndMs === startMs;
+      const status = isMilestone && !it.status ? 'milestone' : String(it.status || 'planned').toLowerCase();
+      parsed.push({
+        label: String(it.label || ''),
+        group: it.group ? String(it.group) : '',
+        startRaw: String(it.start),
+        endRaw: String(it.end || it.start),
+        startMs,
+        endMs: visualEndMs,
+        durationMs: Math.max(0, visualEndMs - startMs),
+        isMilestone,
+        status,
+        color: STATUS_COLORS[status] || STATUS_COLORS.planned,
+        progress: (typeof it.progress === 'number' && Number.isFinite(it.progress))
+          ? Math.max(0, Math.min(100, it.progress)) : null,
+        note: it.note ? String(it.note) : '',
+      });
+    }
+    if (!parsed.length) return '';
+
+    let minMs = Math.min(...parsed.map((i) => i.startMs));
+    let maxMs = Math.max(...parsed.map((i) => i.endMs));
+    const pad = hasTimeOnly || (maxMs - minMs) <= 24 * HOUR_MS ? HOUR_MS : DAY_MS * 0.5;
+    minMs -= pad;
+    maxMs += pad;
+    const span = Math.max(HOUR_MS, maxMs - minMs);
+
+    const ticks = buildGanttTicks(minMs, maxMs, hasTimeOnly && !hasDateTime);
+    const pct = (ms) => Math.max(0, Math.min(100, ((ms - minMs) / span) * 100));
+    const nowMs = Date.now();
+    const showToday = nowMs >= minMs && nowMs <= maxMs;
+    const todayPct = showToday ? pct(nowMs) : 0;
+
+    // Group items while preserving order
+    const hasGroups = parsed.some((i) => i.group);
+    const rows = [];
+    if (hasGroups) {
+      const byGroup = new Map();
+      for (const it of parsed) {
+        const g = it.group || 'General';
+        if (!byGroup.has(g)) byGroup.set(g, []);
+        byGroup.get(g).push(it);
+      }
+      for (const [group, items] of byGroup.entries()) {
+        rows.push({ kind: 'group', group, count: items.length });
+        items.forEach((item) => rows.push({ kind: 'item', item }));
+      }
+    } else {
+      parsed.forEach((item) => rows.push({ kind: 'item', item }));
+    }
+
+    const trackMinW = Math.max(360, Math.min(920, ticks.length * 66));
+    const labelColW = 132;
+    const statuses = [...new Set(parsed.map((i) => i.status))];
+    const selectedIdx = this._ganttSelected[ganttKey];
+    const selected = typeof selectedIdx === 'number' ? parsed[selectedIdx] : null;
+    const selectItem = (item) => {
+      const idx = parsed.indexOf(item);
+      this._ganttSelected = {
+        ...this._ganttSelected,
+        [ganttKey]: selectedIdx === idx ? null : idx,
+      };
+    };
+
+    return this._card(block.title, html`
+      ${statuses.length ? html`<div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:8px; font-size:0.68rem; color:#94a3b8;">
+        ${statuses.map((st) => html`<span style="display:inline-flex; align-items:center; gap:5px; text-transform:capitalize;">
+          <span style="width:9px; height:9px; border-radius:${st === 'milestone' ? '1px' : '3px'}; transform:${st === 'milestone' ? 'rotate(45deg)' : 'none'}; background:${STATUS_COLORS[st] || STATUS_COLORS.planned};"></span>
+          ${st.replace(/_/g, ' ')}
+        </span>`)}
+        ${showToday ? html`<span style="display:inline-flex; align-items:center; gap:4px; color:#f43f5e;">┆ Today</span>` : ''}
+      </div>` : ''}
+      <div style="overflow-x:auto; -webkit-overflow-scrolling:touch; border:1px solid rgba(255,255,255,0.08); border-radius:8px; background:rgba(15,23,42,0.45);">
+        <div style="min-width:${labelColW + trackMinW}px;">
+          <!-- Header axis row -->
+          <div style="display:grid; grid-template-columns:${labelColW}px 1fr; border-bottom:1px solid rgba(255,255,255,0.1); background:rgba(15,23,42,0.85);">
+            <div style="position:sticky; left:0; z-index:3; background:#141b2d; padding:6px 8px; font-size:0.68rem; font-weight:600; color:#94a3b8; border-right:1px solid rgba(255,255,255,0.08);">Task</div>
+            <div style="position:relative; height:26px;">
+              ${ticks.map((t) => html`<span style="position:absolute; left:${pct(t.ms)}%; top:5px; transform:translateX(-2px); font-size:0.64rem; color:#94a3b8; white-space:nowrap;">${t.label}</span>`)}
+            </div>
+          </div>
+          <!-- Body rows -->
+          ${rows.map((r) => {
+            if (r.kind === 'group') {
+              return html`<div style="display:grid; grid-template-columns:${labelColW}px 1fr; background:rgba(99,102,241,0.08); border-bottom:1px solid rgba(255,255,255,0.06);">
+                <div style="position:sticky; left:0; z-index:2; background:#1a223a; padding:4px 8px; font-size:0.68rem; font-weight:700; color:#a5b4fc; border-right:1px solid rgba(255,255,255,0.08); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${r.group} (${r.count})</div>
+                <div></div>
+              </div>`;
+            }
+            const it = r.item;
+            const isSel = selected === it;
+            const leftP = pct(it.startMs);
+            const widthP = Math.max(1.2, pct(it.endMs) - leftP);
+            return html`<div @click="${() => selectItem(it)}"
+              style="display:grid; grid-template-columns:${labelColW}px 1fr; border-bottom:1px solid rgba(255,255,255,0.05); cursor:pointer; background:${isSel ? 'rgba(99,102,241,0.12)' : 'transparent'};">
+              <div title="${it.label}" style="position:sticky; left:0; z-index:2; background:${isSel ? '#1d2642' : '#111827'}; padding:7px 8px; font-size:0.72rem; color:#e2e8f0; border-right:1px solid rgba(255,255,255,0.08); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${it.label}</div>
+              <div style="position:relative; height:30px;">
+                ${ticks.map((t) => html`<span style="position:absolute; left:${pct(t.ms)}%; top:0; bottom:0; width:1px; background:rgba(255,255,255,0.05);"></span>`)}
+                ${showToday ? html`<span style="position:absolute; left:${todayPct}%; top:0; bottom:0; width:0; border-left:1.5px dashed rgba(244,63,94,0.75); z-index:1;"></span>` : ''}
+                ${it.isMilestone ? html`
+                  <span title="${it.label}: ${it.startRaw}"
+                    style="position:absolute; left:${leftP}%; top:50%; width:12px; height:12px; background:${it.color}; border:1.5px solid #0f172a; transform:translate(-50%, -50%) rotate(45deg); z-index:2; box-shadow:0 0 0 2px ${withAlpha(it.color, 0.28)};"></span>
+                ` : html`
+                  <div title="${it.label}: ${it.startRaw} → ${it.endRaw}"
+                    style="position:absolute; left:${leftP}%; width:${widthP}%; top:50%; height:16px; transform:translateY(-50%); border-radius:4px; background:${withAlpha(it.color, 0.35)}; border:1px solid ${it.color}; overflow:hidden; z-index:2; display:flex; align-items:center;">
+                    ${it.progress !== null ? html`<div style="position:absolute; left:0; top:0; bottom:0; width:${it.progress}%; background:${withAlpha(it.color, 0.72)};"></div>` : ''}
+                    ${widthP >= 12 ? html`<span style="position:relative; z-index:1; padding:0 5px; font-size:0.62rem; font-weight:600; color:#f8fafc; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${it.progress !== null ? `${Math.round(it.progress)}%` : fmtGanttDuration(it.durationMs, false)}</span>` : ''}
+                  </div>
+                `}
+              </div>
+            </div>`;
+          })}
+        </div>
+      </div>
+      ${selected ? html`<div style="margin-top:8px; padding:8px 10px; border-radius:8px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08); font-size:0.74rem; color:#cbd5e1; display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center;">
+        <strong style="color:#f8fafc;">${selected.label}</strong>
+        ${selected.group ? html`<span style="color:#a5b4fc;">${selected.group}</span>` : ''}
+        <span style="font-family:ui-monospace,monospace; color:#94a3b8;">${selected.startRaw}${selected.isMilestone ? '' : ` → ${selected.endRaw}`}</span>
+        <span style="color:${selected.color}; font-weight:600;">${fmtGanttDuration(selected.durationMs, selected.isMilestone)} · ${selected.status.replace(/_/g, ' ')}</span>
+        ${selected.progress !== null ? html`<span>${Math.round(selected.progress)}% done</span>` : ''}
+        ${selected.note ? html`<span style="flex-basis:100%; color:#94a3b8;">${selected.note}</span>` : ''}
+      </div>` : html`<div style="margin-top:6px; font-size:0.66rem; color:#64748b;">Tap a bar or milestone for details · Scroll horizontally for full range</div>`}
+    `);
   }
 
   _tabs(block, depth) {

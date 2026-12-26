@@ -23,21 +23,34 @@ export function renderTabLink(ctx, route, icon, label) {
 export function renderActiveTabContent(ctx) {
   const stats = ctx.sseData?.stats;
   const status = ctx.sseData?.status;
+  const isChat = ctx.currentRoute === '#/chat';
 
+  let activeTab = '';
   switch (ctx.currentRoute) {
     case '#/server':
-      return html`<server-tab .stats="${stats}" .status="${status}"></server-tab>`;
+      activeTab = html`<server-tab .stats="${stats}" .status="${status}"></server-tab>`;
+      break;
     case '#/chat':
-      return html`<chat-tab></chat-tab>`;
+      activeTab = '';
+      break;
     case '#/generate':
-      return html`<generator-tab .queue="${ctx.queue}"></generator-tab>`;
+      activeTab = html`<generator-tab .queue="${ctx.queue}"></generator-tab>`;
+      break;
     case '#/gallery':
-      return html`<gallery-tab></gallery-tab>`;
+      activeTab = html`<gallery-tab></gallery-tab>`;
+      break;
     case '#/benchmarks':
-      return html`<benchmark-tab></benchmark-tab>`;
+      activeTab = html`<benchmark-tab></benchmark-tab>`;
+      break;
     default:
-      return html`<server-tab .stats="${stats}" .status="${status}"></server-tab>`;
+      activeTab = html`<server-tab .stats="${stats}" .status="${status}"></server-tab>`;
+      break;
   }
+
+  return html`
+    ${ctx.chatVisited || isChat ? html`<chat-tab ?hidden="${!isChat}"></chat-tab>` : ''}
+    ${activeTab}
+  `;
 }
 
 export function renderApp(ctx) {

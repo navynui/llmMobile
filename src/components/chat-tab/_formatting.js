@@ -200,12 +200,13 @@ function esc(s) {
 
 const KNOWN_BLOCKS = [
   'kpi_row', 'data_table', 'comparison_card', 'tabs', 'bar_chart',
-  'line_chart', 'vertical_bar_chart', 'pie_chart',
+  'line_chart', 'vertical_bar_chart', 'pie_chart', 'gantt_chart',
 ];
 const CHART_BLOCK_TYPES = new Set([
-  'bar_chart', 'pie_chart', 'vertical_bar_chart', 'line_chart',
+  'bar_chart', 'pie_chart', 'vertical_bar_chart', 'line_chart', 'gantt_chart',
 ]);
 
+const GANTT_INTENT_RE = /\b(?:gantt|timeline|schedule\s+chart|roadmap)\b|(?:ไทม์ไลน์|แกนต์|แผนงานแบบกราฟ)/i;
 const PIE_INTENT_RE = /\b(?:pie|donut|doughnut)\s+(?:chart|graph|plot|diagram)\b|\b(?:as|into|with|make|draw|show|plot)\s+(?:a\s+)?(?:pie|donut|doughnut)\b/i;
 const LINE_INTENT_RE = /\b(?:line|area|trend)\s+(?:chart|graph|plot|diagram)\b|\b(?:as|into|with|make|draw|show|plot)\s+(?:a\s+)?(?:line|area|trend)\b|\bplot\b.{0,40}\btrend\b/i;
 const BAR_INTENT_RE = /\b(?:vertical\s+|horizontal\s+)?(?:bar|column)\s+(?:chart|graph|plot|diagram)\b|\b(?:as|into|with|make|draw|show|plot)\s+(?:a\s+)?(?:vertical\s+|horizontal\s+)?(?:bar|column)\b|\b(?:charts?|graphs?|visuali[sz]e)\b|\bplot\s+(?:the|a|my|all|top|each|their|these|those|this|it|score|scores|speed|latency|tok|tokens|trend|comparison)\b/i;
@@ -213,10 +214,53 @@ const BAR_INTENT_RE = /\b(?:vertical\s+|horizontal\s+)?(?:bar|column)\s+(?:chart
 export function detectChartIntent(query) {
   const q = String(query || '').trim();
   if (!q) return null;
+  if (GANTT_INTENT_RE.test(q)) return 'gantt';
   if (PIE_INTENT_RE.test(q)) return 'pie';
   if (LINE_INTENT_RE.test(q)) return 'line';
   if (BAR_INTENT_RE.test(q)) return 'bar';
   return null;
+}
+
+const GANTT_DATE_RE = /^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}(?::\d{2})?)$/;
+
+function ganttTimeKey(v) {
+  if (v === null || v === undefined || typeof v === 'boolean') return null;
+  const s = String(v).replace(/^\*\*|\*\*$/g, '').trim();
+  if (!s) return null;
+  const core = s.replace(/(?:Z|[+-]\d{2}:?\d{2})$/, '').trim();
+  return GANTT_DATE_RE.test(core) ? core.replace(/\//g, '-') : null;
+}
+
+function normalizeGantt(b) {
+  const rawItems = b.items || b.tasks || b.events || b.activities || b.schedule;
+  if (!Array.isArray(rawItems) || !rawItems.length) return null;
+  const items = [];
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object') continue;
+    const label = raw.label ?? raw.name ?? raw.task ?? raw.title ?? raw.activity ?? raw.event;
+    const startRaw = raw.start ?? raw.start_date ?? raw.from ?? raw.begin ?? raw.date;
+    const endRaw = raw.end ?? raw.end_date ?? raw.to ?? raw.finish ?? raw.due;
+    let start = ganttTimeKey(startRaw);
+    if (!label || !start) continue;
+    let end = endRaw ? ganttTimeKey(endRaw) : null;
+    const milestone = Boolean(raw.milestone) || end === null;
+    if (end === null) {
+      end = start;
+    } else if (start.length === end.length && end < start) {
+      [start, end] = [end, start];
+    }
+    const item = { label: String(label).trim(), start, end };
+    if (milestone) item.milestone = true;
+    const group = raw.group ?? raw.category ?? raw.ship ?? raw.phase ?? raw.section;
+    if (group) item.group = String(group).trim();
+    if (typeof raw.status === 'string' && raw.status.trim()) item.status = raw.status.trim().toLowerCase();
+    const prog = toFloat(raw.progress);
+    if (prog !== null) item.progress = Math.max(0, Math.min(100, prog));
+    const note = raw.note ?? raw.notes ?? raw.description;
+    if (typeof note === 'string' && note.trim()) item.note = note.trim();
+    items.push(item);
+  }
+  return items.length ? { ...b, type: 'gantt_chart', items } : null;
 }
 
 function toFloat(v) {
@@ -338,6 +382,9 @@ function normalizeBlock(b) {
       .filter((t) => t.blocks.length);
     return tabs.length ? { ...b, tabs } : null;
   }
+  if (b.type === 'gantt_chart') {
+    return normalizeGantt(b);
+  }
   if (CHART_BLOCK_TYPES.has(b.type)) {
     const data = b.data || b.values || b.points;
     if (Array.isArray(data) && data.length) {
@@ -449,8 +496,69 @@ function renderUiNode(node, streaming = false) {
     `<div style="font-size:0.7rem; font-weight:700; color:#a5b4fc; margin-bottom:6px;">OpenUI · ${esc(node.type)}</div>${body}${children}</div>`;
 }
 
+function buildAutoGanttFromTable(head, rows, requireEnd = false) {
+  if (!Array.isArray(head) || !Array.isArray(rows) || rows.length < 2) return null;
+  const hStr = head.map((h) => String(h || '').replace(/^\*\*|\*\*$/g, '').trim());
+  const labelRe = /(?:label|name|task|title|activity|event|ship|item|project|รายการ|งาน|กิจกรรม|ชื่อ|เรือ)/i;
+  const startRe = /(?:start|from|begin|date|เริ่ม|วันที่เริ่ม)/i;
+  const endRe = /(?:end|to|finish|due|สิ้นสุด|จบ|วันที่สิ้นสุด)/i;
+  const groupRe = /(?:group|category|fleet|phase|section|unit|กลุ่ม|กองเรือ|หน่วยงาน)/i;
+  const statusRe = /(?:status|state|สถานะ)/i;
+
+  let startIdx = hStr.findIndex((h) => startRe.test(h));
+  let endIdx = hStr.findIndex((h, i) => i !== startIdx && endRe.test(h));
+  if (startIdx === -1) return null;
+  if (requireEnd && endIdx === -1) return null;
+  let labelIdx = hStr.findIndex((h, i) => i !== startIdx && i !== endIdx && labelRe.test(h));
+  if (labelIdx === -1) labelIdx = [0, 1, 2].find((i) => i < hStr.length && i !== startIdx && i !== endIdx) ?? 0;
+  const groupIdx = hStr.findIndex((h, i) => i !== startIdx && i !== endIdx && i !== labelIdx && groupRe.test(h));
+  const statusIdx = hStr.findIndex((h, i) => i !== startIdx && i !== endIdx && i !== labelIdx && statusRe.test(h));
+
+  const items = [];
+  for (const r of rows) {
+    const label = String(r?.[labelIdx] ?? '').replace(/^\*\*|\*\*$/g, '').trim();
+    let start = ganttTimeKey(r?.[startIdx]);
+    if (!label || !start) continue;
+    let end = endIdx !== -1 ? ganttTimeKey(r?.[endIdx]) : null;
+    if (requireEnd && !end) continue;
+    const milestone = end === null;
+    if (end === null) end = start;
+    else if (start.length === end.length && end < start) [start, end] = [end, start];
+    const it = { label, start, end };
+    if (milestone) it.milestone = true;
+    if (groupIdx !== -1 && r?.[groupIdx]) it.group = String(r[groupIdx]).replace(/^\*\*|\*\*$/g, '').trim();
+    if (statusIdx !== -1 && r?.[statusIdx]) it.status = String(r[statusIdx]).replace(/^\*\*|\*\*$/g, '').trim().toLowerCase();
+    items.push(it);
+  }
+  return items.length >= 2 ? { type: 'gantt_chart', title: 'Timeline', items } : null;
+}
+
+function maybeWrapTableWithTimelineTab(node, streaming) {
+  if (streaming || !node || node.type !== 'blocks' || !Array.isArray(node.blocks)) return node;
+  if (node.blocks.some((b) => b.type === 'gantt_chart')) return node;
+  const blocks = node.blocks.map((b) => {
+    if (b.type !== 'data_table' || !Array.isArray(b.columns) || !Array.isArray(b.rows)) return b;
+    const head = b.columns.map((c) => c.label || c.key);
+    const rows = b.rows.map((r) => b.columns.map((c) => r?.[c.key]));
+    const gantt = buildAutoGanttFromTable(head, rows, true);
+    if (!gantt) return b;
+    gantt.title = b.title ? `${b.title} — Timeline` : 'Timeline';
+    return {
+      type: 'tabs',
+      tabs: [
+        { label: 'Table', blocks: [b] },
+        { label: 'Timeline', blocks: [gantt] },
+      ],
+    };
+  });
+  return { ...node, blocks };
+}
+
 function buildAutoChartFromTable(head, rows, want) {
   if (!Array.isArray(head) || !Array.isArray(rows) || rows.length < 2) return null;
+  if (want === 'gantt') {
+    return buildAutoGanttFromTable(head, rows, false);
+  }
   let vIdx = -1;
   for (let j = 1; j < head.length; j++) {
     const parsedCol = rows.map((r) => toFloat(r[j]));
@@ -522,10 +630,13 @@ export function formatMessage(ctx, text, options = {}) {
     if (lang === 'ui') {
       out += working.slice(scanPos, s);
       try {
-        const node = validateUiNode(JSON.parse(body));
+        let node = validateUiNode(JSON.parse(body));
         if (node.type === 'blocks' && Array.isArray(node.blocks)) {
           if (node.blocks.some((b) => CHART_BLOCK_TYPES.has(b.type))) hasChartBlock = true;
           if (!fallbackTable) fallbackTable = node.blocks.find((b) => b.type === 'data_table') || null;
+          if (!streaming && !options.prompt?.match(GANTT_INTENT_RE)) {
+            node = maybeWrapTableWithTimelineTab(node, streaming);
+          }
         }
         out += '\n\n' + savePlaceholder(renderUiNode(node, streaming), 'OPENUI') + '\n\n';
       } catch {

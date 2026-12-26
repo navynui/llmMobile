@@ -99,6 +99,10 @@ _CHART_RETRY_TEMPLATES = {
         '{"type":"blocks","blocks":[{"type":"bar_chart","title":"...","unit":"...",'
         '"items":[{"label":"...","value":12}]}]}'
     ),
+    "gantt": (
+        '{"type":"blocks","blocks":[{"type":"gantt_chart","title":"...",'
+        '"items":[{"label":"Task","start":"2026-12-28","end":"2026-12-30","status":"planned"}]}]}'
+    ),
 }
 
 
@@ -137,7 +141,8 @@ async def _fetch_chart_block_retry(messages: list, server_url: str, model: str |
     return None
 
 
-async def _stream_final_guarded(messages, server_url, model, buf, chart_kind: str | None = None):
+async def _stream_final_guarded(messages, server_url, model, buf, chart_kind: str | None = None,
+                                stats_out: dict | None = None):
     """Stream final answer with two post-stream guards:
     1. Pure imitated tool-XML → emit replace_content and re-stream clean prose.
     2. Chart requested but no valid chart block emitted → retry non-streaming for a
@@ -145,7 +150,7 @@ async def _stream_final_guarded(messages, server_url, model, buf, chart_kind: st
     """
     from services.rag import openui
 
-    async for chunk in _stream_final_response(messages, server_url, model=model):
+    async for chunk in _stream_final_response(messages, server_url, model=model, stats_out=stats_out):
         yield chunk
         _acc_sse(buf, chunk)
     raw = "".join(buf)
@@ -159,7 +164,7 @@ async def _stream_final_guarded(messages, server_url, model, buf, chart_kind: st
                 "role": "user",
                 "content": "Do not print tool-call syntax. Answer directly using the gathered data.",
             }]
-            async for chunk in _stream_final_response(messages, server_url, model=model):
+            async for chunk in _stream_final_response(messages, server_url, model=model, stats_out=stats_out):
                 yield chunk
                 _acc_sse(buf, chunk)
             raw = "".join(buf)
@@ -176,12 +181,56 @@ async def _stream_final_guarded(messages, server_url, model, buf, chart_kind: st
             yield _sse_delta(block_text, None)
 
 
+def _sniff_stream_stats(line_buf: list[str], chunk: bytes, stats_out: dict | None) -> None:
+    """Capture llama.cpp `timings` and OpenAI `usage` from raw SSE chunks."""
+    if stats_out is None:
+        return
+    combined = line_buf[0] + chunk.decode("utf-8", errors="replace")
+    parts = combined.split("\n")
+    line_buf[0] = parts.pop()
+    for line in parts:
+        line = line.strip()
+        if not line.startswith("data: ") or line.endswith("[DONE]"):
+            continue
+        if '"timings"' not in line and '"usage"' not in line:
+            continue
+        try:
+            obj = json.loads(line[6:])
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(obj.get("timings"), dict):
+            stats_out["timings"] = obj["timings"]
+        if isinstance(obj.get("usage"), dict):
+            stats_out["usage"] = obj["usage"]
+
+
+def _build_timings_payload(stats_out: dict, n_ctx: int | None, tool_rounds: int,
+                           cum_prompt: int, cum_completion: int) -> dict:
+    timings = stats_out.get("timings") or {}
+    usage = stats_out.get("usage") or {}
+    prompt_n = timings.get("prompt_n") or usage.get("prompt_tokens") or 0
+    predicted_n = timings.get("predicted_n") or usage.get("completion_tokens") or 0
+    cache_n = timings.get("cache_n") or 0
+    return {
+        "prompt_n": prompt_n,
+        "predicted_n": predicted_n,
+        "cache_n": cache_n,
+        "prompt_ms": timings.get("prompt_ms") or 0,
+        "predicted_ms": timings.get("predicted_ms") or 0,
+        "n_ctx": n_ctx,
+        "tool_rounds": tool_rounds,
+        "cumulative_prompt_tokens": cum_prompt + int(prompt_n or 0),
+        "cumulative_completion_tokens": cum_completion + int(predicted_n or 0),
+    }
+
+
 async def _stream_final_response(
     messages: list,
     server_url: str,
     *,
     model: str | None = None,
     final_hint: bool = False,
+    stats_out: dict | None = None,
 ):
     """Stream the final assistant response from llama-server (no tools).
 
@@ -200,10 +249,12 @@ async def _stream_final_response(
     body = {
         "messages": messages,
         "stream": True,
+        "stream_options": {"include_usage": True},
     }
     if model:
         body["model"] = model
 
+    line_buf = [""]
     async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0)) as c:
         try:
             async with c.stream(
@@ -213,6 +264,7 @@ async def _stream_final_response(
                 headers=_chat_headers(server_url),
             ) as resp:
                 async for chunk in resp.aiter_bytes():
+                    _sniff_stream_stats(line_buf, chunk, stats_out)
                     yield chunk
         except Exception as e:
             yield json.dumps({"error": {"message": str(e)}}).encode()
@@ -282,21 +334,34 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
     # ── Q&A cache (RAG turns only): exact/near match → replay saved answer ──
     bypass_cache = bool(data.get("bypass_cache"))
     last_user = ""
+    last_user_idx = -1
+    prior_messages: list = []
     chart_kind = None
     if rag_active:
         from services.rag import qa_cache, openui
-        for m in reversed(messages):
+        for idx in range(len(messages) - 1, -1, -1):
+            m = messages[idx]
             if m.get("role") == "user" and isinstance(m.get("content"), str):
                 last_user = m["content"]
+                last_user_idx = idx
                 break
+        if last_user_idx >= 0:
+            prior_messages = [m for m in messages[:last_user_idx] if m.get("role") != "system"]
         chart_kind = openui.detect_chart_intent(last_user)
-        hit = qa_cache.lookup(last_user, bypass=bypass_cache or bool(chart_kind))
+        ctx_dep, dep_reason = qa_cache.is_context_dependent(last_user, prior_messages)
+        bypass_reason = (
+            "manual" if bypass_cache
+            else ("chart" if chart_kind else (dep_reason if ctx_dep else None))
+        )
+        if bypass_reason:
+            print(f"[QA Cache] bypass reason={bypass_reason} query={last_user[:80]!r}")
+        hit = qa_cache.lookup(last_user, bypass=bool(bypass_reason), prior_messages=prior_messages)
         if hit and stream:
-            import time as _time
-            t0 = _time.monotonic()
-
             async def _cached_stream():
-                yield ("data: " + json.dumps({"cached": True, "latency_ms": 0}) + "\n\n").encode()
+                meta = {"cached": True, "latency_ms": 0}
+                if hit.get("age_s") is not None:
+                    meta["age_s"] = round(hit["age_s"])
+                yield ("data: " + json.dumps(meta) + "\n\n").encode()
                 body_text = hit["response_body"]
                 for i in range(0, len(body_text), 800):
                     yield _sse_delta(body_text[i:i + 800], None)
@@ -305,8 +370,23 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
 
             return StreamingResponse(_cached_stream(), media_type="text/event-stream")
 
+    # Tier-1 deterministic pruning on LLM-bound history (never alters cache keys above)
+    from services.context_svc import (
+        cap_tool_result_for_context,
+        estimate_messages_tokens,
+        get_server_context_info,
+        prune_tool_payloads,
+    )
+    ctx_server_key = "strata" if is_strata else ("mini" if is_mini else "primary")
+    ctx_info = await get_server_context_info(ctx_server_key)
+    server_n_ctx = ctx_info.get("n_ctx")
+    messages = prune_tool_payloads(messages, keep_last_turns=2)
+
     # ── No tools → passthrough to regular streaming ───────────────────
     if not tools:
+        data["messages"] = messages
+        if stream and "stream_options" not in data:
+            data["stream_options"] = {"include_usage": True}
         body = json.dumps(data).encode()
         return StreamingResponse(
             _passthrough_stream(body, server_url),
@@ -318,6 +398,9 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
         nonlocal messages
         iteration = 0
         max_iterations = RAG_MAX_TOOL_ITERATIONS if rag_active else MAX_TOOL_ITERATIONS
+        cum_prompt = 0
+        cum_completion = 0
+        tool_rounds = 0
 
         while iteration < max_iterations:
             iteration += 1
@@ -340,6 +423,11 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                 yield _sse_error(f"llama-server request failed: {e}")
                 return
 
+            usage = result.get("usage") or {}
+            timings_r = result.get("timings") or {}
+            cum_prompt += int(usage.get("prompt_tokens") or timings_r.get("prompt_n") or 0)
+            cum_completion += int(usage.get("completion_tokens") or timings_r.get("predicted_n") or 0)
+
             choice = result.get("choices", [{}])[0]
             finish_reason = choice.get("finish_reason", "")
             msg = choice.get("message", {})
@@ -356,6 +444,7 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                         res = await execute_tool_call(tc)
                         messages.append({"role": "tool", "tool_call_id": f"imulated_{c['name']}",
                                          "content": res})
+                    tool_rounds += 1
                     continue
                 messages.append(msg)
                 messages.append({"role": "user", "content":
@@ -367,10 +456,6 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
             if finish_reason != "tool_calls" or not msg.get("tool_calls"):
                 if stream:
                     # 1. Emit tool history so frontend can persist it
-                    tool_msgs = [
-                        m for m in messages
-                        if m.get("role") in ("tool",) or m.get("tool_calls")
-                    ]
                     orig_len = len(data.get("messages", []))
                     tool_history_msgs = messages[orig_len:]
                     if tool_history_msgs:
@@ -380,18 +465,23 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                     #    This preserves reasoning_content and gives the user
                     #    immediate feedback instead of a single delayed blob.
                     buf: list[str] = []
+                    stats_out: dict = {}
                     async for chunk in _stream_final_guarded(
                         messages, server_url, model=data.get("model", "default"), buf=buf,
-                        chart_kind=chart_kind,
+                        chart_kind=chart_kind, stats_out=stats_out,
                     ):
                         yield chunk
+                    yield _sse_timings(_build_timings_payload(
+                        stats_out, server_n_ctx, tool_rounds, cum_prompt, cum_completion
+                    ))
                     if rag_active and last_user:
-                        _maybe_cache(last_user, "".join(buf), tool_history_msgs, messages)
+                        _maybe_cache(last_user, "".join(buf), tool_history_msgs, messages, prior_messages=prior_messages)
                 else:
                     yield json.dumps(result).encode()
                 return
 
             # ── Tool call(s) detected ─────────────────────────────────
+            tool_rounds += 1
             assistant_content = msg.get("content") or ""
             raw_tool_calls = msg["tool_calls"]
 
@@ -422,11 +512,14 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                 # Execute
                 result_str = await execute_tool_call(tc)
 
-                # Truncate very large results (read_okf_file is self-capped; keep it whole)
-                if func_name != "read_okf_file" and len(result_str) > TRUNCATE_TOOL_RESULT_CHARS:
-                    truncated = result_str[:TRUNCATE_TOOL_RESULT_CHARS]
-                    truncated += f'\n\n[Result truncated at {TRUNCATE_TOOL_RESULT_CHARS} characters]'
-                    result_str = truncated
+                # Dynamic safety cap so huge results (e.g. read_okf_file) cannot overflow n_ctx
+                result_str = cap_tool_result_for_context(
+                    result_str,
+                    func_name,
+                    server_n_ctx,
+                    estimate_messages_tokens(messages),
+                    default_cap=TRUNCATE_TOOL_RESULT_CHARS,
+                )
 
                 # Append tool result as a new message
                 messages.append({
@@ -459,13 +552,17 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
                         f"{str(m.get('content', ''))[:2000]}"
                     )})
             buf: list[str] = []
+            stats_out: dict = {}
             async for chunk in _stream_final_guarded(
                 digest, server_url, model=data.get("model", "default"), buf=buf,
-                chart_kind=chart_kind,
+                chart_kind=chart_kind, stats_out=stats_out,
             ):
                 yield chunk
+            yield _sse_timings(_build_timings_payload(
+                stats_out, server_n_ctx, tool_rounds, cum_prompt, cum_completion
+            ))
             if rag_active and last_user:
-                _maybe_cache(last_user, "".join(buf), tool_history_msgs, messages)
+                _maybe_cache(last_user, "".join(buf), tool_history_msgs, messages, prior_messages=prior_messages)
         else:
             yield _sse_error(f"Maximum tool call iterations ({max_iterations}) reached without completion.")
 
@@ -489,8 +586,9 @@ def _acc_sse(buf: list, chunk: bytes) -> None:
             continue
 
 
-def _maybe_cache(query: str, text: str, tool_history: list, messages: list) -> None:
-    """Store a valid answer in the Q&A cache (never broken/fallback/error turns)."""
+def _maybe_cache(query: str, text: str, tool_history: list, messages: list,
+                 prior_messages: list | None = None) -> None:
+    """Store a valid answer in the Q&A cache (never broken/fallback/follow-up turns)."""
     if not text.strip() or "[DONE]" in text:
         return
     import re as _re0
@@ -500,6 +598,14 @@ def _maybe_cache(query: str, text: str, tool_history: list, messages: list) -> N
         return  # never cache context-refusals
     try:
         from services.rag import qa_cache, openui
+        dep, dep_reason = qa_cache.is_context_dependent(query, prior_messages)
+        if dep:
+            print(f"[QA Cache] skip-store reason={dep_reason} query={query[:80]!r}")
+            return  # never store short/affirmative/anaphoric/offer replies
+        prior_turns = sum(1 for m in (prior_messages or []) if m.get("role") == "user")
+        if prior_turns > 0 and not tool_history:
+            print(f"[QA Cache] skip-store reason=multi_turn_no_tools query={query[:80]!r}")
+            return  # never store follow-up prose that depended on prior turns
         if openui.detect_chart_intent(query) and not openui.has_valid_chart_block(text):
             return  # never cache prose-only answers to explicit chart asks
         mode = openui.parse_ui_response(text)["mode"]

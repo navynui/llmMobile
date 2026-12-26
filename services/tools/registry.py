@@ -207,6 +207,7 @@ RAG_SYSTEM_PROMPT = (
     "- vertical_bar_chart (short categories/multi-series, <=10): {\"type\":\"vertical_bar_chart\",\"title\":\"...\",\"unit\":\"...\",\"labels\":[\"A\",\"B\"],\"series\":[{\"name\":\"Score\",\"values\":[92,85]}]}\n"
     "- line_chart (trends over time/sequence): {\"type\":\"line_chart\",\"title\":\"...\",\"unit\":\"...\",\"labels\":[\"t1\",\"t2\"],\"series\":[{\"name\":\"Tok/s\",\"values\":[40,48]}]}\n"
     "- pie_chart (part-to-whole only, <=6 slices): {\"type\":\"pie_chart\",\"title\":\"...\",\"donut\":true,\"items\":[{\"label\":\"Cat\",\"value\":4}]}\n"
+    "- gantt_chart (schedules/timelines/events with dates or times): {\"type\":\"gantt_chart\",\"title\":\"...\",\"items\":[{\"label\":\"Task\",\"start\":\"2026-12-28\",\"end\":\"2026-12-30\",\"group\":\"A\",\"status\":\"planned\"}]}\n"
     "- comparison_card: {\"type\":\"comparison_card\",\"title\":\"...\",\"subjects\":[\"A\",\"B\"],\"metrics\":[{\"label\":\"Score\",\"values\":[92,85],\"winner_index\":0}]}\n"
     "Rules: labels and every series[].values must be the same length with plain numbers. "
     "Tones: emerald, blue, amber, purple, neutral. "
