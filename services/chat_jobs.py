@@ -142,6 +142,15 @@ def _prune_old_jobs() -> None:
         _JOBS.pop(j.run_id, None)
 
 
+def _merge_job_timings(job: ChatJob, incoming: dict, preserve_existing: bool = False) -> None:
+    merged = dict(job.timings or {})
+    for k, v in incoming.items():
+        if preserve_existing and k in merged:
+            continue
+        merged[k] = v
+    job.timings = merged
+
+
 def _apply_sse_event(job: ChatJob, obj: dict) -> None:
     """Update job snapshot state from one parsed SSE JSON payload."""
     etype = obj.get("type")
@@ -170,7 +179,7 @@ def _apply_sse_event(job: ChatJob, obj: dict) -> None:
         job.cache_age_s = obj.get("age_s")
         return
     if etype == "timings" and isinstance(obj.get("timings"), dict):
-        job.timings = obj["timings"]
+        _merge_job_timings(job, obj["timings"])
         return
     if isinstance(obj.get("error"), dict):
         job.error = obj["error"].get("message") or str(obj["error"])
@@ -187,9 +196,11 @@ def _apply_sse_event(job: ChatJob, obj: dict) -> None:
         job.content += content
         job.is_thinking = False
     if isinstance(obj.get("timings"), dict):
-        job.timings = obj["timings"]
-    elif isinstance(obj.get("usage"), dict) and not job.timings:
-        job.timings = obj["usage"]
+        _merge_job_timings(job, obj["timings"])
+    if isinstance(obj.get("usage"), dict) and not obj.get("timings"):
+        # llama.cpp sends timings then a separate usage-only chunk; keep both
+        # so snapshots/replays retain decode speed AND token counts.
+        _merge_job_timings(job, obj["usage"], preserve_existing=True)
 
 
 def _extract_last_prompt(messages: list) -> str:

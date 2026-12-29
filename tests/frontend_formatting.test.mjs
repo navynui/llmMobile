@@ -1,7 +1,7 @@
 // Frontend formatting unit tests (node, no browser): double-escape, multi-fence,
 // paired prompt auto-chart, streaming skip, formatted-number parsing.
 import { formatMessage, detectChartIntent } from '../src/components/chat-tab/_formatting.js';
-import { buildApiMessages, formatCacheAge, makeMessageId } from '../src/components/chat-tab/_api.js';
+import { buildApiMessages, formatCacheAge, makeMessageId, updateAssistantMeta } from '../src/components/chat-tab/_api.js';
 import {
   applyTier1Pruning,
   estimateTokens,
@@ -113,5 +113,27 @@ const dateTableFence = fence({
 const g3 = formatMessage(ctx, dateTableFence, { prompt: 'list dockings', done: true });
 const g3Payload = JSON.parse(decodeURIComponent(g3.match(/data-payload="([^"]+)"/)[1]));
 check('date data_table wrapped in Table|Timeline tabs', g3Payload.blocks[0].type === 'tabs' && g3Payload.blocks[0].tabs[1].label === 'Timeline');
+
+// 8. Chat meta: trailing OpenAI usage chunk must not erase decode speed t/s
+const metaCtx = {
+  messages: [{ id: 'm1', role: 'assistant', content: 'hi' }],
+  contextInfo: {},
+  lastTimings: null,
+};
+updateAssistantMeta(metaCtx, 'm1', {
+  prompt_n: 4, cache_n: 19, predicted_n: 34, prompt_ms: 40, predicted_ms: 500,
+});
+updateAssistantMeta(metaCtx, 'm1', {
+  prompt_tokens: 23, completion_tokens: 34, total_tokens: 57,
+});
+const meta = metaCtx.messages[0].meta || '';
+check('meta keeps t/s after usage chunk', meta.includes('68.0 t/s'));
+check('meta shows token in/out', meta.includes('Tokens: 23 in / 34 out'));
+check('lastTimings keeps decode speed', metaCtx.lastTimings.tps > 60);
+
+// New message with usage-only must not inherit previous message speed
+metaCtx.messages.push({ id: 'm2', role: 'assistant', content: 'next' });
+updateAssistantMeta(metaCtx, 'm2', { prompt_tokens: 5, completion_tokens: 2 });
+check('usage-only meta has no leaked t/s', metaCtx.messages[1].meta === 'Tokens: 5 in / 2 out');
 
 process.exit(failed ? 1 : 0);

@@ -793,8 +793,14 @@ async function _attachRunStream(ctx, runId, assistantMessageId, sinceSeq = 0) {
             }
           }
 
-          const timings = parsed.timings || parsed.usage;
-          if (timings) updateAssistantMeta(ctx, assistantMessageId, timings);
+          // llama.cpp streams `timings` then a separate OpenAI `usage` chunk
+          // (when include_usage is on); pass both so neither overwrites the other.
+          const chunkTimings = {};
+          if (parsed.usage && typeof parsed.usage === 'object') Object.assign(chunkTimings, parsed.usage);
+          if (parsed.timings && typeof parsed.timings === 'object') Object.assign(chunkTimings, parsed.timings);
+          if (Object.keys(chunkTimings).length) {
+            updateAssistantMeta(ctx, assistantMessageId, chunkTimings);
+          }
         } catch { /* ignore partial chunk parse errors */ }
       }
     }
@@ -1048,55 +1054,80 @@ export function updateAssistantMessage(ctx, ref, content, thinking = '', isThink
   }
 }
 
+function _firstNumber(...values) {
+  for (const v of values) {
+    if (v === null || v === undefined || v === '') continue;
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return 0;
+}
+
 export function updateAssistantMeta(ctx, ref, timings) {
   const index = _resolveMessageIndex(ctx, ref);
-  if (index === -1) return;
+  if (index === -1 || !timings || typeof timings !== 'object') return;
   const updated = [...ctx.messages];
-  if (updated[index]) {
-    // Track latest exact telemetry for the context meter popover
-    const prevT = ctx.lastTimings || {};
-    const promptN = Number(timings.prompt_n ?? timings.prompt_tokens ?? prevT.prompt_n ?? 0);
-    const predictedN = Number(timings.predicted_n ?? timings.completion_tokens ?? prevT.predicted_n ?? 0);
-    const cacheN = Number(timings.cache_n ?? prevT.cache_n ?? 0);
-    const promptMs = Number(timings.prompt_ms ?? prevT.prompt_ms ?? 0);
-    const predictedMs = Number(timings.predicted_ms ?? prevT.predicted_ms ?? 0);
-    const nCtx = Number(timings.n_ctx ?? ctx.contextInfo?.n_ctx ?? 0) || null;
-    const toolRounds = timings.tool_rounds != null ? Number(timings.tool_rounds) : (prevT.tool_rounds ?? 0);
+  if (!updated[index]) return;
 
-    ctx.lastTimings = {
-      prompt_n: promptN,
-      predicted_n: predictedN,
-      cache_n: cacheN,
-      prompt_ms: promptMs,
-      predicted_ms: predictedMs,
-      n_ctx: nCtx,
-      tool_rounds: toolRounds,
-      cumulative_prompt_tokens: timings.cumulative_prompt_tokens ?? prevT.cumulative_prompt_tokens ?? promptN,
-      cumulative_completion_tokens: timings.cumulative_completion_tokens ?? prevT.cumulative_completion_tokens ?? predictedN,
-      tps: (predictedN && predictedMs) ? (predictedN / (predictedMs / 1000)) : (prevT.tps ?? null),
-    };
-    if (nCtx && (!ctx.contextInfo || !ctx.contextInfo.n_ctx)) {
-      ctx.contextInfo = { ...(ctx.contextInfo || {}), n_ctx: nCtx };
-    }
+  // Merge chunks per message: llama.cpp emits a `timings` chunk (decode speed)
+  // followed by a separate `usage` chunk (prompt/completion token counts).
+  // Merging keeps both instead of letting the trailing usage chunk erase t/s.
+  const merged = { ...(updated[index]._timings || {}) };
+  for (const [k, v] of Object.entries(timings)) {
+    if (v !== null && v !== undefined && v !== '') merged[k] = v;
+  }
 
-    const parts = [];
-    if (timings.predicted_n && timings.predicted_ms) {
-      const tps = (timings.predicted_n / (timings.predicted_ms / 1000)).toFixed(1);
-      parts.push(`${tps} t/s`);
-      if (timings.prompt_ms) {
-        parts.push(`Eval ${(timings.prompt_ms / 1000).toFixed(2)}s`);
-      }
-      if (promptN > 0) {
-        parts.push(`${formatTokens(promptN + predictedN)} ctx`);
-      }
-    } else if (timings.completion_tokens && timings.prompt_tokens) {
-      parts.push(`Tokens: ${timings.prompt_tokens} in / ${timings.completion_tokens} out`);
-    }
+  const prevT = ctx.lastTimings || {};
+  const promptN = _firstNumber(merged.prompt_n, merged.prompt_tokens);
+  const predictedN = _firstNumber(merged.predicted_n, merged.completion_tokens);
+  const cacheN = _firstNumber(merged.cache_n);
+  const promptMs = _firstNumber(merged.prompt_ms);
+  const predictedMs = _firstNumber(merged.predicted_ms);
+  const nCtx = _firstNumber(merged.n_ctx, ctx.contextInfo?.n_ctx) || null;
+  const toolRounds = merged.tool_rounds != null ? _firstNumber(merged.tool_rounds) : (prevT.tool_rounds ?? 0);
 
-    if (parts.length) {
-      updated[index] = { ...updated[index], meta: parts.join(' · ') };
-      ctx.messages = updated;
+  // Usage tokens are the full prompt/completion counts; llama.cpp timings
+  // split input into prompt_n (evaluated) + cache_n (KV cache reused).
+  const usagePromptTokens = _firstNumber(merged.prompt_tokens);
+  const usageCompletionTokens = _firstNumber(merged.completion_tokens);
+  const inTokens = usagePromptTokens || (promptN ? promptN + cacheN : 0);
+  const outTokens = usageCompletionTokens || predictedN;
+  const tps = (predictedN && predictedMs) ? (predictedN / (predictedMs / 1000)) : (prevT.tps ?? null);
+
+  updated[index] = { ...updated[index], _timings: merged };
+  // Track latest exact telemetry for the context meter popover
+  ctx.lastTimings = {
+    prompt_n: promptN,
+    predicted_n: predictedN,
+    cache_n: cacheN,
+    prompt_ms: promptMs,
+    predicted_ms: predictedMs,
+    n_ctx: nCtx,
+    tool_rounds: toolRounds,
+    prompt_tokens: usagePromptTokens,
+    completion_tokens: usageCompletionTokens,
+    cumulative_prompt_tokens: _firstNumber(merged.cumulative_prompt_tokens, prevT.cumulative_prompt_tokens, promptN),
+    cumulative_completion_tokens: _firstNumber(merged.cumulative_completion_tokens, prevT.cumulative_completion_tokens, predictedN),
+    tps,
+  };
+  if (nCtx && (!ctx.contextInfo || !ctx.contextInfo.n_ctx)) {
+    ctx.contextInfo = { ...(ctx.contextInfo || {}), n_ctx: nCtx };
+  }
+
+  const parts = [];
+  if (predictedN && predictedMs) {
+    parts.push(`${(predictedN / (predictedMs / 1000)).toFixed(1)} t/s`);
+    if (promptMs) {
+      parts.push(`Eval ${(promptMs / 1000).toFixed(2)}s`);
     }
+  }
+  if (inTokens > 0 || outTokens > 0) {
+    parts.push(`Tokens: ${inTokens} in / ${outTokens} out`);
+  }
+
+  if (parts.length) {
+    updated[index] = { ...updated[index], meta: parts.join(' · ') };
+    ctx.messages = updated;
   }
 }
 

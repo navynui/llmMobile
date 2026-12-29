@@ -114,6 +114,22 @@ def test_cancel_job_sets_cancelled_and_no_push(monkeypatch):
     asyncio.run(_run())
 
 
+def test_apply_sse_event_merges_timings_and_trailing_usage():
+    job = chat_jobs.ChatJob(run_id="r1", server="strata", server_url="http://x", prompt="p")
+    chat_jobs._apply_sse_event(job, {
+        "choices": [{"delta": {}, "finish_reason": "stop"}],
+        "timings": {"prompt_n": 4, "cache_n": 19, "predicted_n": 34, "prompt_ms": 40, "predicted_ms": 500},
+    })
+    chat_jobs._apply_sse_event(job, {
+        "choices": [],
+        "usage": {"prompt_tokens": 23, "completion_tokens": 34, "total_tokens": 57},
+    })
+    assert job.timings["predicted_n"] == 34
+    assert job.timings["predicted_ms"] == 500
+    assert job.timings["prompt_tokens"] == 23
+    assert job.timings["completion_tokens"] == 34
+
+
 def test_summarize_for_push_handles_ui_only():
     job = chat_jobs.ChatJob(
         run_id="r1", server="primary", server_url="http://x", prompt="p",
