@@ -1,10 +1,14 @@
-"""Refuse to load Strata model weights while ComfyUI is up or generating.
+"""Refuse to load Strata model weights while ComfyUI or llama-server is up.
 
 Why this exists
 ---------------
 This is the mirror image of ``services/comfy/capacity.py``. That gate refuses to
 start ComfyUI while Strata is loaded; this one refuses to load Strata while
-ComfyUI owns the host.
+ComfyUI owns the host. ``services/engine_guard.py`` adds the other half of the
+pair: llama-server (llm-server:8080) holding a resident model also blocks a
+Strata load — the two inference engines share the single RTX 3060 12 GB and
+32 GB of RAM, and either one resident is enough to OOM the host when the
+other loads on top.
 
 Strata mlocks a ~20 GB PLE table in RAM and holds the single RTX 3060 12GB.
 ComfyUI's heavy workflows need ~22 GB RAM and ~12 GB VRAM, and it keeps its
@@ -19,6 +23,7 @@ chat (including the tool loop) when no model is currently loaded.
 Tunable
 -------
 ``STRATA_BLOCK_DURING_GENERATION``  set ``0``/``false`` to disable (default ``1``)
+``ENGINE_EXCLUSION_ENFORCE``        engine-pair half of the guard (engine_guard)
 """
 
 from __future__ import annotations
@@ -54,6 +59,20 @@ def comfy_container_running() -> bool:
         return False
 
 
+def llama_model_resident() -> str | None:
+    """Id of the model resident on llama-server, or None (engine-pair guard)."""
+    try:
+        from services import engine_guard
+
+        if not engine_guard.exclusion_enabled():
+            return None
+        return engine_guard.llama_model_loaded_sync()
+    except Exception:
+        # A failed probe must not take loads down; the RAM/VRAM gates in
+        # Strata's own preload-check.sh are the backstop.
+        return None
+
+
 def _queue_counts() -> tuple[int, int]:
     running = queued = 0
     try:
@@ -71,6 +90,11 @@ def _queue_counts() -> tuple[int, int]:
 
 
 def _detail(action: str) -> str:
+    llama_model = llama_model_resident()
+    if llama_model:
+        from services.engine_guard import _llama_blocks_msg
+
+        return _llama_blocks_msg(llama_model, action)
     if comfy_generation_active():
         running, queued = _queue_counts()
         progress = f" ({running} running, {queued} queued)" if running or queued else ""
@@ -94,6 +118,8 @@ def guard_strata_load(action: str = "load") -> None:
     """
     if not enabled():
         return
+    if llama_model_resident():
+        raise HTTPException(status_code=409, detail=_detail(action))
     if comfy_generation_active() or comfy_container_running():
         raise HTTPException(status_code=409, detail=_detail(action))
 
@@ -103,10 +129,28 @@ async def guard_strata_chat() -> None:
 
     A chat to an already-loaded engine adds no memory footprint, so it stays
     allowed. When the engine is unloaded (or the container is stopped), the
-    request would load ~20 GB + ~14 GB VRAM and is refused instead.
+    request would load ~20 GB + ~14 GB VRAM and is refused instead — both by
+    the ComfyUI check and by the engine-pair check (llama-server resident).
     """
     if not enabled():
         return
+
+    # Engine-pair half: a chat to an already-loaded Strata adds no footprint,
+    # but a chat that would load Strata while llama-server holds its model is
+    # refused. Only probe Strata's state when llama actually blocks.
+    from services import engine_guard
+
+    if engine_guard.exclusion_enabled():
+        llama_model = await engine_guard.llama_model_loaded()
+        if llama_model:
+            from services.chat_svc import _get_loaded_strata_model
+
+            if not await _get_loaded_strata_model():
+                raise HTTPException(
+                    status_code=409,
+                    detail=engine_guard._llama_blocks_msg(llama_model, "chat with"),
+                )
+
     if not (comfy_generation_active() or comfy_container_running()):
         return
 

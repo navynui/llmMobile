@@ -328,10 +328,16 @@ async def start_chat_run(payload: dict, response_factory=None) -> dict:
     assistant_message_id = str(body.pop("assistant_message_id", "") or "")
     server_key, server_url = resolve_server_url(raw_server)
 
-    # Guard Strata synchronously so HTTP 409 returns directly on POST /api/chat/runs
-    if is_strata_url(server_url) and response_factory is None:
-        from services.strata_guard import guard_strata_chat
-        await guard_strata_chat()
+    # Guard the engine synchronously so HTTP 409 returns directly on POST /api/chat/runs
+    if response_factory is None:
+        if is_strata_url(server_url):
+            from services.strata_guard import guard_strata_chat
+            await guard_strata_chat()
+        else:
+            # Engine-pair guard: refuse a job that would lazy-load llama-server
+            # while Strata holds the shared RTX 3060 (services/engine_guard.py).
+            from services.engine_guard import guard_llama_chat
+            await guard_llama_chat()
 
     prompt = _extract_last_prompt(body.get("messages") or [])
     run_id = uuid.uuid4().hex[:16]

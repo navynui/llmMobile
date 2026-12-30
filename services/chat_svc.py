@@ -21,6 +21,11 @@ async def _get_loaded_model() -> Optional[str]:
 
 async def proxy_chat(request: Request):
     from services.llm_lifecycle import touch_activity
+    from services.engine_guard import guard_llama_chat
+
+    # A chat to an unloaded llama-server would load the second engine while
+    # Strata may hold the shared RTX 3060 (services/engine_guard.py).
+    await guard_llama_chat()
     touch_activity("llama-server")
     body = await request.body()
     try:

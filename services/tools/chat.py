@@ -278,6 +278,12 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
         from services.strata_guard import guard_strata_chat
 
         await guard_strata_chat()
+    else:
+        # Mirror guard for the primary engine: a tool chat to an unloaded
+        # llama-server would load it while Strata may hold the shared GPU.
+        from services.engine_guard import guard_llama_chat
+
+        await guard_llama_chat()
     from services.llm_lifecycle import touch_activity, _server_key_from_url
     touch_activity(_server_key_from_url(server_url))
     body = await request.body()

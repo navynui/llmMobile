@@ -39,6 +39,10 @@ async def run_benchmark(req: BenchmarkRunRequest, background_tasks: BackgroundTa
     async with get_benchmark_lock():
         await _check_and_set_running()
         try:
+            # Engine-pair guard: a benchmark immediately allocates, so refuse
+            # to start while the other engine holds the shared RTX 3060.
+            from services.engine_guard import guard_other_engine_for_benchmark
+            await guard_other_engine_for_benchmark(req.server)
             raw_model_id = await _get_loaded_model()
             if not raw_model_id:
                 async with get_benchmark_lock():
@@ -87,6 +91,10 @@ async def run_benchmark(req: BenchmarkRunRequest, background_tasks: BackgroundTa
                 "model_id": model_id,
                 "execution_mode": mode,
             }
+        except HTTPException:
+            async with get_benchmark_lock():
+                set_benchmark_running(False)
+            raise
         except Exception as e:
             async with get_benchmark_lock():
                 set_benchmark_running(False)
@@ -98,6 +106,9 @@ async def run_benchmark_queue(req: BenchmarkQueueRequest, background_tasks: Back
     async with get_benchmark_lock():
         await _check_and_set_running()
         try:
+            # Engine-pair guard: same refusal as the single-run endpoint.
+            from services.engine_guard import guard_other_engine_for_benchmark
+            await guard_other_engine_for_benchmark(req.server)
             background_tasks.add_task(
                 run_benchmark_queue_task,
                 req.models,
@@ -112,6 +123,10 @@ async def run_benchmark_queue(req: BenchmarkQueueRequest, background_tasks: Back
                 "message": "Automated benchmark queue initiated successfully in the background.",
                 "queue_size": len(req.models),
             }
+        except HTTPException:
+            async with get_benchmark_lock():
+                set_benchmark_running(False)
+            raise
         except Exception as e:
             async with get_benchmark_lock():
                 set_benchmark_running(False)

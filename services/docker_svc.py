@@ -166,6 +166,11 @@ def get_system_stats():
         return dict(_stats_cache["data"])
 
 def start_llm():
+    # Engine-pair guard: starting llama-server while Strata holds a resident
+    # model risks an OOM on the shared RTX 3060 / 32 GB RAM (services/engine_guard.py).
+    from services.engine_guard import guard_llama_load
+
+    guard_llama_load("start")
     return _start_llm_service("llama-server", "llama-server")
 
 def stop_llm():
@@ -224,6 +229,12 @@ def start_llm_server(name: str):
             raise
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
+    if entry["name"] == "llama-server":
+        # Engine-pair guard: refuse to boot llama-server while Strata holds a
+        # resident model (the first request would then OOM the shared GPU).
+        from services.engine_guard import guard_llama_load
+
+        guard_llama_load("start")
     return _start_llm_service(entry["name"], entry["container"])
 
 def stop_llm_server(name: str):
@@ -261,6 +272,12 @@ def restart_llm_server(name: str):
             raise
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
+    if entry["name"] == "llama-server":
+        # Engine-pair guard: a restart reloads weights, so it needs the same
+        # refusal as an explicit load when Strata holds a resident model.
+        from services.engine_guard import guard_llama_load
+
+        guard_llama_load("restart")
     stop_result = _stop_llm_container(entry["container"])
     start_result = _start_llm_service(entry["name"], entry["container"])
     return {

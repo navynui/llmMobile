@@ -195,6 +195,11 @@ async def proxy_llm_models():
             return {"data": []}
 
 async def proxy_llm_load(req: ModelActionRequest):
+    # Engine-pair guard: an explicit load while Strata holds a resident model
+    # would OOM the shared RTX 3060 (services/engine_guard.py).
+    from services.engine_guard import guard_llama_load
+
+    guard_llama_load("load")
     async with httpx.AsyncClient() as c:
         try:
             preset_id = await _get_preset_id_for_model(req.model)
