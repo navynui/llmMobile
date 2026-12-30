@@ -286,11 +286,10 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
     except json.JSONDecodeError:
         data = {}
 
-    # Resolve model — same logic as proxy_chat / proxy_chat_mini
+    # Resolve model — same logic as proxy_chat / proxy_chat_strata
     from services.model_svc import _get_preset_id_for_model
 
     raw_model = data.get("model", "") or ""
-    is_mini = "mini" in server_url
     is_strata = is_strata_url(server_url)
 
     if not str(raw_model).strip():
@@ -298,9 +297,6 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
         if is_strata:
             from services.chat_svc import _get_loaded_strata_model
             loaded = await _get_loaded_strata_model()
-        elif is_mini:
-            from services.chat_svc import _get_loaded_mini_model
-            loaded = await _get_loaded_mini_model()
         else:
             from services.chat_svc import _get_loaded_model
             loaded = await _get_loaded_model()
@@ -377,7 +373,7 @@ async def chat_with_tools(request: Request, server_url: str) -> StreamingRespons
         get_server_context_info,
         prune_tool_payloads,
     )
-    ctx_server_key = "strata" if is_strata else ("mini" if is_mini else "primary")
+    ctx_server_key = "strata" if is_strata else "primary"
     ctx_info = await get_server_context_info(ctx_server_key)
     server_n_ctx = ctx_info.get("n_ctx")
     messages = prune_tool_payloads(messages, keep_last_turns=2)

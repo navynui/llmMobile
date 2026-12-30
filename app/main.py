@@ -34,14 +34,11 @@ from services.model_svc import (
     _get_preset_id_for_model,
     list_models, delete_model, get_models_ini, save_models_ini,
     proxy_llm_models, proxy_llm_load, proxy_llm_unload,
-    get_vision_capabilities, get_vision_capabilities_mini,
-    list_mini_models, delete_model_from_mini, get_models_mini_ini, save_models_mini_ini,
-    proxy_llm_mini_models, proxy_llm_mini_load, proxy_llm_mini_unload,
-    scan_mini_and_register,
+    get_vision_capabilities,
     list_strata_models, proxy_llm_strata_models, proxy_llm_strata_load, proxy_llm_strata_unload,
     get_vision_capabilities_strata,
 )
-from services.chat_svc import proxy_chat, proxy_chat_mini, proxy_chat_strata
+from services.chat_svc import proxy_chat, proxy_chat_strata
 from services.chat_jobs import (
     start_chat_run, get_chat_run, get_active_chat_run,
     cancel_chat_run, stream_chat_run,
@@ -207,43 +204,6 @@ async def route_proxy_llm_unload(req: ModelActionRequest):
 async def route_get_vision_capabilities():
     return await get_vision_capabilities()
 
-@app.get("/models-mini/vision-capabilities")
-async def route_get_vision_capabilities_mini():
-    return await get_vision_capabilities_mini()
-
-@app.get("/models-mini")
-def route_list_mini_models():
-    return list_mini_models()
-
-@app.delete("/models-mini/{filename}")
-def route_delete_model_from_mini(filename: str):
-    return delete_model_from_mini(filename)
-
-@app.get("/api/models_mini_ini")
-def route_get_models_mini_ini():
-    return get_models_mini_ini()
-
-@app.post("/api/models_mini_ini")
-def route_save_models_mini_ini(req: ModelsIniRequest):
-    return save_models_mini_ini(req)
-
-@app.get("/api/llm-mini/models")
-async def route_proxy_llm_mini_models():
-    return await proxy_llm_mini_models()
-
-@app.post("/api/llm-mini/models/load")
-async def route_proxy_llm_mini_load(req: ModelActionRequest):
-    return await proxy_llm_mini_load(req)
-
-@app.post("/api/llm-mini/models/unload")
-async def route_proxy_llm_mini_unload(req: ModelActionRequest):
-    return await proxy_llm_mini_unload(req)
-
-@app.post("/api/models-mini/scan_and_register")
-async def route_scan_mini_and_register():
-    return await scan_mini_and_register()
-
-
 @app.post("/api/chat/completions")
 async def route_proxy_chat(request: Request):
     body = await request.body()
@@ -254,17 +214,6 @@ async def route_proxy_chat(request: Request):
     if "tools" in data:
         return await chat_with_tools(request, "http://llm-server:8080")
     return await proxy_chat(request)
-
-@app.post("/api/chat-mini/completions")
-async def route_proxy_chat_mini(request: Request):
-    body = await request.body()
-    try:
-        data = json.loads(body) if body else {}
-    except Exception:
-        data = {}
-    if "tools" in data:
-        return await chat_with_tools(request, "http://llm-server-mini:8080")
-    return await proxy_chat_mini(request)
 
 @app.get("/models-strata")
 async def route_list_strata_models():

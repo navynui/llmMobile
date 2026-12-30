@@ -26,7 +26,7 @@ def register_tools(mcp: FastMCP):
             "\n\n"
             "Parameters:\n"
             "- judge_model_id: optional model ID to use as the Judge (defaults to current loaded model)\n"
-            "- server: 'primary' or 'secondary' (default 'primary')\n"
+            "- server: 'primary' or 'strata' (default 'primary')\n"
             "- auto_grade: if True, triggers AI Judge grading after benchmark (default True)"
         ),
     )
@@ -94,7 +94,7 @@ def register_tools(mcp: FastMCP):
             "Parameters:\n"
             "- models: list of .gguf filenames to test\n"
             "- judge_model_id: model ID to use as the Judge (required)\n"
-            "- server: 'primary' or 'secondary' (default 'primary')"
+            "- server: 'primary' or 'strata' (default 'primary')"
         ),
     )
     async def run_benchmark_queue_tool(
@@ -204,7 +204,7 @@ def register_tools(mcp: FastMCP):
             "\n\n"
             "Parameters:\n"
             "- model_id: model identifier (e.g. 'Meta-Llama-3.1-8B-Instruct.Q4_K_M.gguf')\n"
-            "- server: 'primary' or 'secondary' (default 'primary')"
+            "- server: 'primary' or 'strata' (default 'primary')"
         ),
     )
     async def get_benchmark_results_tool(model_id: str, server: str = "primary") -> str:
@@ -234,7 +234,7 @@ def register_tools(mcp: FastMCP):
             "\n\n"
             "Parameters:\n"
             "- show_all: if True, shows all runs including failures (default False)\n"
-            "- server: 'primary' or 'secondary' or None for both"
+            "- server: 'primary' or 'strata' or None for both"
         ),
     )
     async def list_benchmarks_tool(show_all: bool = False, server: str = "") -> str:
@@ -266,7 +266,7 @@ def register_tools(mcp: FastMCP):
             "\n\n"
             "Parameters:\n"
             "- judge_model_id: model ID for grading (optional, defaults to current model)\n"
-            "- server: 'primary' or 'secondary' (default 'primary')\n"
+            "- server: 'primary' or 'strata' (default 'primary')\n"
             "- temperatures: list of temperatures to test (default [0.3, 0.5, 0.7, 1.0, 1.3])"
         ),
     )

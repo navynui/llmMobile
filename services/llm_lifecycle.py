@@ -1,7 +1,8 @@
 """LLM server idle-unload lifecycle.
 
-Unloads the loaded model from each llama-server instance after a period of
-no inference activity, freeing VRAM per GPU. Mirrors the ComfyUI idle
+Unloads the loaded model from each managed inference server (primary
+llama-server and Strata) after a period of no inference activity, freeing
+the shared RTX 3060 VRAM. Mirrors the ComfyUI idle
 watchdog pattern in services/comfy/lifecycle.py.
 
 Activity sources:
@@ -30,7 +31,6 @@ WATCHDOG_INTERVAL = 30.0
 
 _SERVER_URLS = {
     "llama-server": "http://llm-server:8080",
-    "llama-server-mini": "http://llm-server-mini:8080",
 }
 
 
@@ -41,7 +41,7 @@ def _get_server_url(server: str) -> str | None:
     return _SERVER_URLS.get(server)
 
 
-_SERVER_NAMES = ("llama-server", "llama-server-mini", "strata")
+_SERVER_NAMES = ("llama-server", "strata")
 _state_lock = threading.Lock()
 _last_activity: dict[str, float] = {name: time.time() for name in _SERVER_NAMES}
 _watchdog_task: asyncio.Task | None = None
@@ -63,7 +63,7 @@ def get_idle_seconds(server: str) -> float:
 def _server_key_from_url(server_url: str) -> str:
     if "strata" in server_url or ":8090" in server_url:
         return "strata"
-    return "llama-server-mini" if "mini" in server_url or ":8081" in server_url else "llama-server"
+    return "llama-server"
 
 
 async def _unload_loaded_model(server: str, preset_id: str) -> bool:

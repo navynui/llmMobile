@@ -120,7 +120,7 @@ async def start_comfy(force: bool = False) -> dict:
 
     # Manual start is the dangerous path from the incident: refuse to boot
     # ComfyUI while Strata (or another configured server) still holds the RAM
-    # and the P100. `force=True` skips this only when an operator asks for it.
+    # and the RTX 3060. `force=True` skips this only when an operator asks for it.
     if not force:
         from .capacity import (
             ensure_capacity,
@@ -177,7 +177,7 @@ async def ensure_comfy_ready() -> dict:
 
     # Gate the start on real, fresh resources. This is what the 2026-12-11
     # incident was missing: llm-mobile happily booted ComfyUI while Strata was
-    # holding ~20 GB of RAM and the P100, and the host livelocked in reclaim.
+    # holding ~20 GB of RAM and the RTX 3060, and the host livelocked in reclaim.
     await ensure_capacity()
 
     state = _container_status()

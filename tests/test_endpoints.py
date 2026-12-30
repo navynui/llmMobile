@@ -110,12 +110,12 @@ def test_benchmarks_ini_filtering(mock_docker):
         assert b["in_models_ini"] is True or b["is_retired"] is True
         assert b["in_modelg_ini"] is False
 
-    # Server = secondary filter
-    resp_s = client.get("/api/benchmarks?show_all=true&server=secondary")
+    # Server = strata filter
+    resp_s = client.get("/api/benchmarks?show_all=true&server=strata")
     assert resp_s.status_code == 200
     for b in resp_s.json()["benchmarks"]:
-        assert b["server"] == "secondary"
-        assert b["in_modelg_ini"] is True or b["is_retired"] is True
+        assert b["server"] == "strata"
+        assert b["in_strata"] is True
         assert b["in_models_ini"] is False
 
 def test_strata_endpoints(mock_docker, monkeypatch):

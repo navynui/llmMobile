@@ -38,8 +38,6 @@ _COMPACT_SYSTEM_PROMPT = (
 def resolve_server_url(server: str) -> tuple[str, str]:
     """Map logical server key to (canonical_key, base_url)."""
     key = (server or "primary").strip().lower()
-    if key in ("mini", "secondary", "llama-server-mini"):
-        return "mini", "http://llm-server-mini:8080"
     if key == "strata":
         return "strata", get_strata_url()
     return "primary", "http://llm-server:8080"
@@ -325,9 +323,6 @@ async def compact_messages(
         if key == "strata":
             from services.chat_svc import _get_loaded_strata_model, _get_strata_default_model
             resolved_model = await _get_loaded_strata_model() or await _get_strata_default_model() or "default"
-        elif key == "mini":
-            from services.chat_svc import _get_loaded_mini_model
-            resolved_model = await _get_loaded_mini_model() or "default"
         else:
             from services.chat_svc import _get_loaded_model
             resolved_model = await _get_loaded_model() or "default"

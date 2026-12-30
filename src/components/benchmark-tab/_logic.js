@@ -64,8 +64,7 @@ export async function fetchBenchmarkStatus(ctx) {
 
 export async function fetchActiveModelId(ctx) {
   try {
-    const endpoint = ctx.selectedBenchmarkServer === 'secondary' ? '/api/llm-mini/models'
-                   : ctx.selectedBenchmarkServer === 'strata' ? '/api/llm-strata/models'
+    const endpoint = ctx.selectedBenchmarkServer === 'strata' ? '/api/llm-strata/models'
                    : '/api/llm/models';
     const res = await fetch(endpoint);
     if (res.ok) {
@@ -283,7 +282,7 @@ export function getFilteredAndSortedBenchmarks(ctx) {
   // Server filter is authoritative: a row belongs to the server whose INI
   // block (or Strata id) it represents.
   const filter = (ctx.platformFilter || 'all').toLowerCase();
-  if (filter === 'primary' || filter === 'secondary' || filter === 'strata') {
+  if (filter === 'primary' || filter === 'strata') {
     list = list.filter(b => (b.server || 'primary') === filter);
   }
 

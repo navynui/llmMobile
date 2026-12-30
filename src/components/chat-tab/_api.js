@@ -188,13 +188,6 @@ function _api(ctx, endpoint) {
       load: '/api/llm/models/load',
       ini: '/models',
     },
-    mini: {
-      chat_completions: '/api/chat-mini/completions',
-      models: '/api/llm-mini/models',
-      vision: '/models-mini/vision-capabilities',
-      load: '/api/llm-mini/models/load',
-      ini: '/models-mini',
-    },
     strata: {
       chat_completions: '/api/chat-strata/completions',
       models: '/api/llm-strata/models',

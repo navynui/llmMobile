@@ -34,7 +34,7 @@ class _FakeConn:
 
 
 def test_parse_ini_sections_captures_referenced_files(tmp_path):
-    ini = tmp_path / "modelg.ini"
+    ini = tmp_path / "models.ini"
     ini.write_text(
         "version = 1\n"
         "\n"
@@ -83,7 +83,7 @@ def alias_ini_env(tmp_path, monkeypatch):
     (models_dir / "base-model.gguf").write_bytes(b"")
     (models_dir / "draft-model.gguf").write_bytes(b"")
 
-    ini = models_dir / "modelg.ini"
+    ini = models_dir / "models.ini"
     ini.write_text(
         "[*]\n"
         "c = 65536\n"
@@ -95,8 +95,7 @@ def alias_ini_env(tmp_path, monkeypatch):
     )
 
     monkeypatch.setattr(reader, "MODELS_DIR", str(models_dir))
-    monkeypatch.setattr(reader, "MODES_INI_PATH", str(models_dir / "models.ini"))
-    monkeypatch.setattr(reader, "MINI_MODELS_INI", str(ini))
+    monkeypatch.setattr(reader, "MODES_INI_PATH", str(ini))
     monkeypatch.setattr(reader, "get_db_conn", lambda: _FakeConn())
 
     async def _no_strata():
@@ -110,9 +109,9 @@ def test_untested_alias_preset_is_marked_ready(alias_ini_env):
     data = asyncio.run(reader.get_benchmarks(show_all=False))
     entry = next(b for b in data["benchmarks"] if b["model_id"] == "my-preset.gguf")
 
-    assert entry["server"] == "secondary"
+    assert entry["server"] == "primary"
     assert entry["is_ready"] is True
-    assert entry["in_modelg_ini"] is True
+    assert entry["in_models_ini"] is True
     assert entry["is_tested"] is False
 
 
@@ -153,7 +152,7 @@ class _RowsConn:
         pass
 
 
-def _bench_row(model_id, name=None, server="secondary", **overrides):
+def _bench_row(model_id, name=None, server="primary", **overrides):
     row = {
         "model_id": model_id,
         "name": name or model_id,
@@ -182,7 +181,7 @@ def _bench_row(model_id, name=None, server="secondary", **overrides):
 
 
 def test_build_block_index_uses_section_and_model_target(alias_ini_env):
-    index = reader._build_block_index(str(alias_ini_env / "modelg.ini"))
+    index = reader._build_block_index(str(alias_ini_env / "models.ini"))
 
     block = reader._lookup_block(index, "my-preset.gguf")
     assert block is not None
@@ -203,6 +202,7 @@ def test_tested_row_without_block_is_retired(alias_ini_env, monkeypatch):
 
     assert entry["is_retired"] is True
     assert entry["is_ready"] is False
+    assert entry["in_models_ini"] is False
     assert entry["in_modelg_ini"] is False
     assert entry["runs_count"] == 1
 
@@ -210,7 +210,7 @@ def test_tested_row_without_block_is_retired(alias_ini_env, monkeypatch):
 def test_tested_row_matching_block_is_ranked_with_model_quant(alias_ini_env, monkeypatch, tmp_path):
     # Give the referenced weights a recognizable quantization token.
     (alias_ini_env / "base-Q4_K_XL.gguf").write_bytes(b"")
-    (alias_ini_env / "modelg.ini").write_text(
+    (alias_ini_env / "models.ini").write_text(
         "[*]\n"
         "\n"
         "[my-preset.gguf]\n"
@@ -224,6 +224,7 @@ def test_tested_row_matching_block_is_ranked_with_model_quant(alias_ini_env, mon
 
     assert entry["is_retired"] is False
     assert entry["is_ready"] is True
-    assert entry["in_modelg_ini"] is True
+    assert entry["in_models_ini"] is True
+    assert entry["in_modelg_ini"] is False
     assert entry["quant"] == "Q4_K_XL"
 

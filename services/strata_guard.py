@@ -6,7 +6,7 @@ This is the mirror image of ``services/comfy/capacity.py``. That gate refuses to
 start ComfyUI while Strata is loaded; this one refuses to load Strata while
 ComfyUI owns the host.
 
-Strata mlocks a ~20 GB PLE table in RAM and holds ~14 GB of the Tesla P100.
+Strata mlocks a ~20 GB PLE table in RAM and holds the single RTX 3060 12GB.
 ComfyUI's heavy workflows need ~22 GB RAM and ~12 GB VRAM, and it keeps its
 model set resident for the 10-minute idle window. Loading both at once is what
 livelocked this 32 GB host in zram reclaim on 2026-12-11.
@@ -76,7 +76,7 @@ def _detail(action: str) -> str:
         progress = f" ({running} running, {queued} queued)" if running or queued else ""
         return (
             f"Cannot {action} Strata: ComfyUI is generating{progress}. "
-            "Strata needs ~20 GB of RAM and ~14 GB of the Tesla P100, which "
+            "Strata needs ~20 GB of RAM and the RTX 3060, which "
             "would collide with the running image job. Wait for the queue to "
             "finish, then retry."
         )

@@ -1,8 +1,6 @@
 import os
 import re
 import json
-import psutil
-import subprocess
 from fastapi import HTTPException
 
 MODELS_DIR = "/models"
@@ -14,11 +12,6 @@ MODES_INI_PATH = "/models/models.ini"
 if not os.path.exists(MODES_INI_PATH):
     MODES_INI_PATH = "/home/nui/llmaCPP/models/models.ini"
     os.makedirs(os.path.dirname(MODES_INI_PATH), exist_ok=True)
-
-MODELG_INI_PATH = "/models/modelg.ini"
-if not os.path.exists(MODELG_INI_PATH):
-    MODELG_INI_PATH = "/home/nui/llmaCPP/models/modelg.ini"
-    os.makedirs(os.path.dirname(MODELG_INI_PATH), exist_ok=True)
 
 IMAGE_GEN_OUTPUT = "/comfyui-output"
 if not os.path.exists(IMAGE_GEN_OUTPUT):
@@ -123,7 +116,7 @@ def is_strata_url(url: str) -> bool:
 #: is no server-side setting that survives a restart: the entrypoint exposes no effort variable, the
 #: run config's `effort` is rewritten to `high` on every container start, and the launcher deletes
 #: the shared Chat-settings file. So the default lives here, in the client.
-#: Measured on this P100 (temperature 1.0): code task right at `low` in 4.7 s vs 18.6 s at `high`,
+#: Measured on the RTX 3060 (temperature 1.0): code task right at `low` in 4.7 s vs 18.6 s at `high`,
 #: while `off` answers it wrong in 1.9 s; short factual questions are right at every level.
 #: `off` is therefore not the default - it is opt-in, per request.
 STRATA_REASONING_EFFORT = "low"
@@ -158,9 +151,8 @@ NODE_BOOGU_KSAMPLER = "34:32"
 VRAM_CRITICAL_THRESHOLD = 90.0
 VRAM_EMERGENCY_THRESHOLD = 95.0
 
-# Total VRAM in GB — matches the Tesla P100 16GB platform string used elsewhere.
-VRAM_TOTAL_GB = 16.0
-VRAM_TOTAL_GB_GTX = 6.0
+# Total VRAM in GB — single RTX 3060 12GB on the host.
+VRAM_TOTAL_GB = 12.0
 
 # ComfyUI idle cooldown before reloading llama.cpp model (seconds)
 COMFY_IDLE_COOLDOWN_SECONDS = int(os.environ.get("COMFY_IDLE_COOLDOWN_SECONDS", "180"))
@@ -177,6 +169,8 @@ MQTT_CONFIG = {
             "home/129/sensor/vram_utilization": "vram_percent",
             "home/129/sensor/gpu_utilization": "gpu_util",
             "home/129/sensor/disk_utilization_root": "storage_percent",
+            # Legacy topic names: llmWEB maps the single RTX 3060 into the
+            # tesla_p100_* topics and publishes 0 for the retired GTX topics.
             "home/129/sensor/gtx_1060_temp": "gpu_temp_gtx",
             "home/129/sensor/gtx_utilization": "gpu_util_gtx",
             "home/129/sensor/gram_utilization": "vram_percent_gtx",
@@ -194,54 +188,6 @@ def safe_join(base_dir: str, *path_parts: str) -> str:
 
 def _deep_copy(d: dict) -> dict:
     return json.loads(json.dumps(d))
-
-
-def get_local_stats() -> dict:
-    stats: dict = {}
-    stats["cpu_util"] = psutil.cpu_percent()
-    ram = psutil.virtual_memory()
-    stats["ram_percent"] = ram.percent
-    try:
-        usage = psutil.disk_usage("/")
-        stats["storage_percent"] = usage.percent
-        stats["storage_used_gb"] = round(usage.used / (1024 ** 3), 1)
-        stats["storage_total_gb"] = round(usage.total / (1024 ** 3), 1)
-        stats["storage_free_gb"] = round(usage.free / (1024 ** 3), 1)
-    except Exception:
-        pass
-    try:
-        temps = psutil.sensors_temperatures()
-        if "coretemp" in temps:
-            stats["cpu_temp"] = temps["coretemp"][0].current
-        elif temps:
-            stats["cpu_temp"] = list(temps.values())[0][0].current
-    except Exception:
-        pass
-    try:
-        res = subprocess.run(
-            [
-                "nvidia-smi",
-                "--query-gpu=temperature.gpu,utilization.gpu,memory.used,memory.total",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-        if res.returncode == 0:
-            parts = res.stdout.strip().split(",")
-            if len(parts) >= 4:
-                stats["gpu_temp"] = float(parts[0].strip())
-                stats["gpu_util"] = float(parts[1].strip())
-                used_gb = float(parts[2].strip()) / 1024.0
-                total_gb = float(parts[3].strip()) / 1024.0
-                if total_gb > 0:
-                    stats["vram_percent"] = round((used_gb / total_gb) * 100, 1)
-                # Absolute VRAM used in GB — more reliable than percentage.
-                stats["vram_used_gb"] = round(used_gb, 2)
-    except Exception:
-        pass
-    return stats
 
 
 def get_quantization_from_name(name: str) -> str:

@@ -16,29 +16,30 @@ from utils.bench_log import BENCHMARK_LOG_DIR, BENCHMARK_EXECUTION_LOG, _rotate_
 from utils.common import MODES_INI_PATH, MODELS_DIR
 from models.requests import JudgeRequest, BenchmarkRunRequest, BenchmarkQueueRequest
 from services.chat_svc import _get_loaded_model
-from services.model_svc import _get_preset_id_for_model, _list_models_from_ini, MINI_MODELS_INI, list_strata_models
+from services.model_svc import _get_preset_id_for_model, _list_models_from_ini, list_strata_models
 from utils.common import get_quantization_from_name
 
 # ── Server platform labels ─────────────────────────────────────────────────────
 _PLATFORM_LABELS = {
-    "primary": "Tesla P100 (16GB)",
-    "secondary": "GTX 1060 (6GB)",
-    "strata": "Strata (Pascal CUDA12)",
+    "primary": "RTX 3060 (12GB)",
+    "strata": "Strata (RTX 3060 12GB)",
+    "secondary": "GTX 1060 (6GB · retired)",
 }
 
-# Total VRAM (GB) per server. Strata shares GPU 0 with the Primary P100.
+# Total VRAM (GB) per logical server. Primary and Strata share the single
+# RTX 3060; historical "secondary" rows keep the retired GTX 1060 capacity.
 _VRAM_TOTALS = {
-    "primary": 16.0,
+    "primary": 12.0,
+    "strata": 12.0,
     "secondary": 6.0,
-    "strata": 16.0,
 }
 
 
 def _get_vram_total(server: str) -> float:
-    return _VRAM_TOTALS.get(server, 16.0)
+    return _VRAM_TOTALS.get(server, 12.0)
 
 def _get_platform(server: str) -> str:
-    return _PLATFORM_LABELS.get(server, "Tesla P100 (16GB)")
+    return _PLATFORM_LABELS.get(server, "RTX 3060 (12GB)")
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -165,23 +166,16 @@ def _db_lookup_model(filename: str) -> tuple:
 
 def _build_capabilities_lookup():
     """Build a dict mapping lowercase model filename -> capability flags
-    (mmproj / MTP / DFLASH / DSPARK) by scanning both primary and secondary INI files."""
+    (mmproj / MTP / DFLASH / DSPARK) from the primary models.ini."""
     lookup = {}
-    for ini_path in [MODES_INI_PATH, MINI_MODELS_INI]:
-        for m in _list_models_from_ini(ini_path):
-            key = m["filename"].lower()
-            if key not in lookup:
-                lookup[key] = {"has_mmproj": m.get("has_mmproj", False), "has_mtp": m.get("has_mtp", False), "has_dflash": m.get("has_dflash", False), "has_dspark": m.get("has_dspark", False)}
-            else:
-                # Merge — prefer True if either is True
-                if m.get("has_mmproj"):
-                    lookup[key]["has_mmproj"] = True
-                if m.get("has_mtp"):
-                    lookup[key]["has_mtp"] = True
-                if m.get("has_dflash"):
-                    lookup[key]["has_dflash"] = True
-                if m.get("has_dspark"):
-                    lookup[key]["has_dspark"] = True
+    for m in _list_models_from_ini(MODES_INI_PATH):
+        key = m["filename"].lower()
+        lookup[key] = {
+            "has_mmproj": m.get("has_mmproj", False),
+            "has_mtp": m.get("has_mtp", False),
+            "has_dflash": m.get("has_dflash", False),
+            "has_dspark": m.get("has_dspark", False),
+        }
     return lookup
 
 
@@ -195,7 +189,6 @@ async def get_benchmarks(show_all: bool = False, server: Optional[str] = None) -
         # discovered model ids are the identity.
         block_indexes = {
             "primary": _build_block_index(MODES_INI_PATH),
-            "secondary": _build_block_index(MINI_MODELS_INI),
         }
 
         # Build capabilities lookup (mmproj / mtp / dflash / dspark)
@@ -204,7 +197,7 @@ async def get_benchmarks(show_all: bool = False, server: Optional[str] = None) -
         conn = get_db_conn()
         cursor = conn.cursor()
         # Per-(model_id, server) statistics over the retention window (last 5
-        # runs) so a model ranked on the GTX is not contaminated by P100 runs.
+        # runs) so primary and Strata results stay separated.
         query = """
             WITH run_totals AS (
                 SELECT tr.model_id,
@@ -270,7 +263,6 @@ async def get_benchmarks(show_all: bool = False, server: Optional[str] = None) -
 
         benchmarks = []
         primary_tested_names = set()
-        secondary_tested_names = set()
         strata_tested_names = set()
 
         # What the Strata server still serves (its /models list). A row for a model that is no
@@ -341,18 +333,15 @@ async def get_benchmarks(show_all: bool = False, server: Optional[str] = None) -
                 in_modelg_ini = False
                 in_strata = True
             else:
-                tested_names = (
-                    primary_tested_names if bench_server == "primary"
-                    else secondary_tested_names
-                )
+                tested_names = primary_tested_names
                 tested_names.add(name_low)
                 tested_names.add(model_id_low)
                 if name_low.endswith(".gguf"):
                     tested_names.add(name_low[:-5])
                 else:
                     tested_names.add(name_low + ".gguf")
-                in_models_ini = block is not None and bench_server == "primary"
-                in_modelg_ini = block is not None and bench_server == "secondary"
+                in_models_ini = block is not None
+                in_modelg_ini = False
                 in_strata = False
                 # A tested model with no current INI block is retired/historical.
                 is_retired = block is None
@@ -364,21 +353,7 @@ async def get_benchmarks(show_all: bool = False, server: Optional[str] = None) -
                     if not is_model_ready and not is_retired:
                         continue
 
-            if bench_server == "secondary":
-                # Prefer per-run VRAM (server-scoped). Fall back to models.vram_gb
-                # ONLY if it is plausibly a GTX reading (≤ 6 GB). A value > 6 GB
-                # would mean it was captured on the primary P100 and would be
-                # misleading when shown against the 6 GB secondary total.
-                run_vram = r["run_vram_gb"]
-                model_vram = r["model_vram_gb"]
-                if run_vram is not None:
-                    effective_vram = run_vram
-                elif model_vram is not None and model_vram <= 6.0:
-                    effective_vram = model_vram
-                else:
-                    effective_vram = None
-            else:
-                effective_vram = r["run_vram_gb"] if r["run_vram_gb"] is not None else r["model_vram_gb"]
+            effective_vram = r["run_vram_gb"] if r["run_vram_gb"] is not None else r["model_vram_gb"]
             vram_total = _get_vram_total(bench_server)
 
             def _lookup_caps(key_low):
@@ -434,11 +409,11 @@ async def get_benchmarks(show_all: bool = False, server: Optional[str] = None) -
                 "has_dspark": caps.get("has_dspark", False),
             })
 
-        # Append untested models from both INI files
-        for ini_path, default_server in [(MODES_INI_PATH, "primary"), (MINI_MODELS_INI, "secondary")]:
+        # Append untested primary models from models.ini
+        for ini_path, default_server in [(MODES_INI_PATH, "primary")]:
             if not os.path.exists(ini_path):
                 continue
-            tested_set = primary_tested_names if default_server == "primary" else secondary_tested_names
+            tested_set = primary_tested_names
             try:
                 for sec in _parse_ini_sections(ini_path):
                     raw_name = sec["section"]
@@ -474,8 +449,8 @@ async def get_benchmarks(show_all: bool = False, server: Optional[str] = None) -
                         "is_ready": file_ready,
                         "is_tested": False,
                         "is_retired": False,
-                        "in_models_ini": (default_server == "primary"),
-                        "in_modelg_ini": (default_server == "secondary"),
+                        "in_models_ini": True,
+                        "in_modelg_ini": False,
                         "in_strata": False,
                         "has_mmproj": caps.get("has_mmproj", False),
                         "has_mtp": caps.get("has_mtp", False),
@@ -527,7 +502,7 @@ async def get_benchmarks(show_all: bool = False, server: Optional[str] = None) -
 
         if server:
             s_low = server.lower()
-            if s_low in ("primary", "secondary", "strata"):
+            if s_low in ("primary", "strata"):
                 benchmarks = [b for b in benchmarks if b.get("server") == s_low]
 
         return {"benchmarks": benchmarks}
@@ -634,16 +609,7 @@ def get_benchmark_details(model_id: str, server: str = "primary") -> dict:
 
         from .aggregation import CATEGORY_LABELS, classify_model
 
-        if server == "secondary":
-            # Only fall back to models.vram_gb if it's plausibly a GTX reading (≤ 6 GB).
-            if run_vram_gb is not None:
-                effective_vram = run_vram_gb
-            elif model_row and model_row["vram_gb"] is not None and model_row["vram_gb"] <= 6.0:
-                effective_vram = model_row["vram_gb"]
-            else:
-                effective_vram = None
-        else:
-            effective_vram = run_vram_gb if run_vram_gb is not None else (model_row["vram_gb"] if model_row else None)
+        effective_vram = run_vram_gb if run_vram_gb is not None else (model_row["vram_gb"] if model_row else None)
         total_gpu = _get_vram_total(server)
 
         if n_runs and (avg_reasoning is not None or avg_code is not None):

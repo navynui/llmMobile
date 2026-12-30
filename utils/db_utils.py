@@ -132,7 +132,7 @@ def consolidate_database():
 
             # Prune to the last 5 runs per (model, server) pair — inline, using the same
             # cursor so this sees the UPDATE above without needing a commit first.
-            for server_val in ("primary", "secondary"):
+            for server_val in ("primary", "strata"):
                 cursor.execute("""
                     SELECT run_id FROM test_runs
                     WHERE model_id = ? AND server = ?

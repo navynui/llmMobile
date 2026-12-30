@@ -53,14 +53,17 @@ async def run_temperature_sweep_task(
     if temperatures is None:
         temperatures = DEFAULT_TEMPERATURES
 
+    from .runner import _get_server_config
+
     progress = get_benchmark_progress()
-    server_url = "http://llm-server:8080" if server == "primary" else "http://llm-server-mini:8081"
-    api_url = f"{server_url}/v1/chat/completions"
+    cfg = _get_server_config(server)
+    server_url = cfg["server_url"]
+    api_url = cfg["chat_url"]
     results = []
 
     try:
         # 1. Get loaded model
-        raw_model_id = await _get_loaded_model()
+        raw_model_id = await cfg["get_loaded"]()
         if not raw_model_id:
             raise RuntimeError("No active model loaded")
 
@@ -97,7 +100,7 @@ async def run_temperature_sweep_task(
                 speed_tps = 0.0
 
                 try:
-                    resp = await client.post(api_url, json=payload)
+                    resp = await client.post(api_url, json=payload, headers=cfg.get("headers"))
                     if resp.status_code == 200:
                         data = resp.json()
                         choice = data.get("choices", [{}])[0]
@@ -290,7 +293,9 @@ async def run_temperature_sweep(req, background_tasks: BackgroundTasks) -> dict:
     async with get_benchmark_lock():
         await _check_and_set_running()
         try:
-            raw = await _get_loaded_model()
+            from .runner import _get_server_config
+            cfg = _get_server_config(req.server)
+            raw = await cfg["get_loaded"]()
             if not raw:
                 async with get_benchmark_lock():
                     set_benchmark_running(False)

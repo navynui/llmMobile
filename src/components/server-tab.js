@@ -19,12 +19,6 @@ export class ServerTab extends LitElement {
     // Models Config Parameters (primary / models.ini)
     modelsIniText: { type: String },
     modelsIniLoading: { type: Boolean },
-    // Mini Model Config Parameters (mini / modelg.ini)
-    modelsMini: { type: Array },
-    activeModelMini: { type: String },
-    loadingModelMini: { type: Boolean },
-    modelsMiniIniText: { type: String },
-    modelsMiniIniLoading: { type: Boolean },
     // Downloader States
     hfSearchQuery: { type: String },
     hfSearchLoading: { type: Boolean },
@@ -53,9 +47,8 @@ export class ServerTab extends LitElement {
       server: { status: 'stopped', image: null, uptime: null },
       manager: { status: 'running', image: null, uptime: null },
       servers: [
-        { name: 'llama-server', container: 'llm-server', label: 'Primary (llama-server)', status: 'stopped', image: null, uptime: null },
-        { name: 'llama-server-mini', container: 'llm-server-mini', label: 'Secondary (llama-server-mini)', status: 'stopped', image: null, uptime: null },
-        { name: 'strata', container: 'strata', label: 'Strata (strata)', status: 'stopped', image: null, uptime: null },
+        { name: 'llama-server', container: 'llm-server', label: 'Primary (llama-server · RTX 3060)', status: 'stopped', image: null, uptime: null },
+        { name: 'strata', container: 'strata', label: 'Strata (strata · RTX 3060)', status: 'stopped', image: null, uptime: null },
       ],
 
     };
@@ -66,12 +59,6 @@ export class ServerTab extends LitElement {
     this.statusMessage = '';
     this.modelsIniText = '';
     this.modelsIniLoading = false;
-    // Mini (modelg.ini)
-    this.modelsMini = [];
-    this.activeModelMini = '';
-    this.loadingModelMini = false;
-    this.modelsMiniIniText = '';
-    this.modelsMiniIniLoading = false;
     // Downloader States
     this.hfSearchQuery = '';
     this.hfSearchLoading = false;
@@ -94,18 +81,13 @@ export class ServerTab extends LitElement {
     this.activeModelPoll = setInterval(() => {
       if (this.status?.server?.status === 'running') this.fetchActiveModel();
     }, 4000);
-    this.activeModelMiniPoll = setInterval(() => {
-      if (this.status?.servers?.[1]?.status === 'running') this.fetchActiveMiniModel();
-    }, 4000);
     this.fetchModelsIni();
-    this.fetchModelsMiniIni();
     this.startDownloadPolling();
     this.startSlotPolling();
   }
   disconnectedCallback() {
     super.disconnectedCallback();
     if (this.activeModelPoll) { clearInterval(this.activeModelPoll); }
-    if (this.activeModelMiniPoll) { clearInterval(this.activeModelMiniPoll); }
     this.stopDownloadPolling();
     this.stopSlotPolling();
   }
@@ -129,15 +111,6 @@ export class ServerTab extends LitElement {
   async handleFreeComfyUI() { return logic.handleFreeComfyUI(this); }
   async handleUnloadKokoro() { return logic.handleUnloadKokoro(this); }
   async handleAppAction(appName, action) { return logic.handleAppAction(this, appName, action); }
-  // Mini (modelg.ini) handlers
-  async fetchModelsMiniList() { return logic.fetchModelsMiniList(this); }
-  async fetchActiveMiniModel() { return logic.fetchActiveMiniModel(this); }
-  async handleModelMiniLoad(modelName) { return logic.handleModelMiniLoad(this, modelName); }
-  async handleModelMiniUnload() { return logic.handleModelMiniUnload(this); }
-  async fetchModelsMiniIni() { return logic.fetchModelsMiniIni(this); }
-  async saveModelsMiniIni() { return logic.saveModelsMiniIni(this); }
-  async handleScanMiniAndRegister() { return logic.handleScanMiniAndRegister(this); }
-  async executeDeleteModelMini(filename) { return logic.executeDeleteModelMini(this, filename); }
   async fetchSlotStatus() {
     try {
       const res = await fetch('/api/servers/slots');
@@ -182,8 +155,6 @@ export class ServerTab extends LitElement {
   firstUpdated() {
     this.fetchModelsList();
     this.fetchActiveModel();
-    this.fetchModelsMiniList();
-    this.fetchActiveMiniModel();
     this.pollDownloads();
     this.startDownloadPolling();
   }
@@ -197,23 +168,10 @@ export class ServerTab extends LitElement {
         this.dispatchEvent(new CustomEvent('op-queue-notification', { detail: { message: '⚪ Model Unloaded: VRAM cleared.' }, bubbles: true, composed: true }));
       }
     }
-    if (changedProperties.has('activeModelMini')) {
-      const oldMini = changedProperties.get('activeModelMini');
-      const newMini = this.activeModelMini;
-      if (newMini && newMini !== oldMini) {
-        this.dispatchEvent(new CustomEvent('op-queue-notification', { detail: { message: `🟢 Mini Model Loaded: "${newMini}" ready on secondary GPU!` }, bubbles: true, composed: true }));
-      } else if (!newMini && oldMini) {
-        this.dispatchEvent(new CustomEvent('op-queue-notification', { detail: { message: '⚪ Mini Model Unloaded: secondary GPU VRAM cleared.' }, bubbles: true, composed: true }));
-      }
-    }
   }
   async handleSelectModelChange(e) {
     const selected = e.detail.model;
     if (selected) await this.handleModelLoad(selected);
-  }
-  async handleSelectModelChangeMini(e) {
-    const selected = e.detail.model;
-    if (selected) await this.handleModelMiniLoad(selected);
   }
   showStatus(msg, isError = false) {
     this.statusMessage = msg;

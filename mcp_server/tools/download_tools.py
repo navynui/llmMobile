@@ -88,7 +88,7 @@ def register_tools(mcp: FastMCP):
             "Parameters:\n"
             "- repo_id: HuggingFace repo ID (e.g. 'QuantFactory/Meta-Llama-3.1-8B-Instruct-GGUF')\n"
             "- filename: the .gguf file to download (e.g. 'Meta-Llama-3.1-8B-Instruct.Q4_K_M.gguf')\n"
-            "- target_server: 'primary', 'secondary', or 'both' — which INI to auto-register in (default 'primary')"
+            "- target_server: 'primary' (models.ini is the only registry)"
         ),
     )
     async def download_model_tool(
@@ -97,6 +97,11 @@ def register_tools(mcp: FastMCP):
         target_server: str = "primary",
     ) -> str:
         """Download a model from HuggingFace with disk space safety checks."""
+        if target_server != "primary":
+            return json.dumps({
+                "status": "error",
+                "error": f"Invalid target_server '{target_server}'. Must be 'primary'.",
+            })
         if not filename.endswith(".gguf"):
             return json.dumps({
                 "status": "error",
@@ -222,33 +227,25 @@ def register_tools(mcp: FastMCP):
             "Use this after downloading a model manually or to fix missing registry entries."
             "\n\n"
             "Parameters:\n"
-            "- server: 'primary' (models.ini) or 'secondary' (modelg.ini) or 'both'"
+            "- server: 'primary' (models.ini)"
         ),
     )
-    async def scan_and_register_models_tool(server: str = "both") -> str:
+    async def scan_and_register_models_tool(server: str = "primary") -> str:
         """Scan disk and register unlisted models."""
-        results = {}
-        errors = []
-
+        if server != "primary":
+            return json.dumps({
+                "status": "error",
+                "error": f"Invalid server '{server}'. Must be 'primary'.",
+            })
         try:
-            if server in ("primary", "both"):
-                resp = await _api_post("/api/models/scan_and_register")
-                results["primary"] = resp
+            resp = await _api_post("/api/models/scan_and_register")
+            return json.dumps({
+                "status": "ok",
+                "results": {"primary": resp},
+                "errors": None,
+            })
         except Exception as e:
-            errors.append(f"Primary scan failed: {e}")
-
-        try:
-            if server in ("secondary", "both"):
-                resp = await _api_post("/api/models-mini/scan_and_register")
-                results["secondary"] = resp
-        except Exception as e:
-            errors.append(f"Secondary scan failed: {e}")
-
-        if not results and errors:
-            return json.dumps({"status": "error", "errors": errors})
-
-        return json.dumps({
-            "status": "ok",
-            "results": results,
-            "errors": errors if errors else None,
-        })
+            return json.dumps({
+                "status": "error",
+                "errors": [f"Primary scan failed: {e}"],
+            })

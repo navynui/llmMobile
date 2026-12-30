@@ -21,11 +21,9 @@ def reset_state():
 
 def test_touch_activity_per_server():
     ll.touch_activity("llama-server")
-    ll.touch_activity("llama-server-mini")
     ll.touch_activity("strata")
     # All should be near zero idle right after touching.
     assert ll.get_idle_seconds("llama-server") < 1.0
-    assert ll.get_idle_seconds("llama-server-mini") < 1.0
     assert ll.get_idle_seconds("strata") < 1.0
     # Unknown server is ignored, not an error.
     ll.touch_activity("nope")
@@ -35,12 +33,11 @@ def test_idle_seconds_reflects_staleness():
     with ll._state_lock:
         ll._last_activity["llama-server"] = time.time() - 500
     assert ll.get_idle_seconds("llama-server") >= 500
-    assert ll.get_idle_seconds("llama-server-mini") < 1.0
+    assert ll.get_idle_seconds("strata") < 1.0
 
 
 def test_server_key_from_url():
     assert ll._server_key_from_url("http://llm-server:8080") == "llama-server"
-    assert ll._server_key_from_url("http://llm-server-mini:8080") == "llama-server-mini"
     assert ll._server_key_from_url("http://host.docker.internal:8090") == "strata"
     assert ll._server_key_from_url("http://localhost:8090") == "strata"
 
@@ -60,13 +57,11 @@ def _run_watchdog(seconds: float) -> None:
 def test_unloads_idle_loaded_server():
     with ll._state_lock:
         ll._last_activity["llama-server"] = time.time() - 9999
-        ll._last_activity["llama-server-mini"] = time.time() - 9999
         ll._last_activity["strata"] = time.time() - 9999
 
     async def fake_slots():
         return [
             {"name": "llama-server", "processing": False, "error": None, "loaded_model": "preset-a"},
-            {"name": "llama-server-mini", "processing": False, "error": None, "loaded_model": "preset-b"},
             {"name": "strata", "processing": False, "error": None, "loaded_model": "preset-strata"},
         ]
 
@@ -79,7 +74,6 @@ def test_unloads_idle_loaded_server():
         _run_watchdog(0.2)
 
     unload_mock.assert_any_call("llama-server", "preset-a")
-    unload_mock.assert_any_call("llama-server-mini", "preset-b")
     unload_mock.assert_any_call("strata", "preset-strata")
 
 

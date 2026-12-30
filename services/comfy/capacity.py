@@ -5,7 +5,7 @@ Why this exists
 ComfyUI's heaviest workflows (Z-Image text encoder ~7.7 GB + Lumina2 ~11.7 GB,
 plus its pinned-memory/RAM-cache budgets) need roughly 22 GB of host RAM and
 ~12 GB of VRAM. Strata (Qwen4-35B) locks a ~20 GB PLE table in RAM and holds
-~14 GB of the Tesla P100. On a 32 GB host the two together exhaust RAM; zram
+the single RTX 3060 12GB. On a 32 GB host the two together exhaust RAM; zram
 (`zram-size = ram`) then swaps pages into RAM and the kernel livelocks in
 reclaim instead of OOM-killing the hog (see the 2026-12-11 incident).
 
@@ -17,7 +17,7 @@ Tunables (all env-overridable)
 ------------------------------
 HOST_RAM_TOTAL_GB                 total host RAM (default 32)
 COMFY_REQUIRED_RAM_GB             host RAM a ComfyUI job needs (default 22)
-COMFY_REQUIRED_VRAM_GB            P100 VRAM a ComfyUI job needs (default 12)
+COMFY_REQUIRED_VRAM_GB            VRAM a ComfyUI job needs (default 10)
 SYSTEM_RESERVE_RAM_GB             headroom kept for the OS/zram (default 2)
 COMFY_TELEMETRY_MAX_AGE_SECONDS   max age of MQTT stats before we fail closed (120)
 COMFY_TELEMETRY_WAIT_SECONDS      grace wait for the first reading at startup (5)
@@ -26,7 +26,7 @@ COMFY_BLOCK_WHEN_LOADED           comma list of servers that must be unloaded
                                   the worker to auto-unload them)
 COMFY_LLAMA_RAM_RECLAIM_GB        RAM freed by unloading the llama-server model (8)
 COMFY_STRATA_RAM_RECLAIM_GB       RAM freed by unloading Strata (20.3)
-COMFY_FREE_VRAM_AFTER_UNLOAD_GB   VRAM assumed free after an unload (15)
+COMFY_FREE_VRAM_AFTER_UNLOAD_GB   VRAM assumed free after an unload (11)
 COMFY_START_MIN_FREE_RAM_GB       free RAM required to boot the idle container (4)
 COMFY_START_MIN_FREE_VRAM_GB      free VRAM required to boot the idle container (1)
 COMFY_CAPACITY_ENFORCE            set 0/false to only report, never block
@@ -40,7 +40,7 @@ from utils.common import VRAM_TOTAL_GB
 
 HOST_RAM_TOTAL_GB = float(os.environ.get("HOST_RAM_TOTAL_GB", "32"))
 COMFY_REQUIRED_RAM_GB = float(os.environ.get("COMFY_REQUIRED_RAM_GB", "22"))
-COMFY_REQUIRED_VRAM_GB = float(os.environ.get("COMFY_REQUIRED_VRAM_GB", "12"))
+COMFY_REQUIRED_VRAM_GB = float(os.environ.get("COMFY_REQUIRED_VRAM_GB", "10"))
 SYSTEM_RESERVE_RAM_GB = float(os.environ.get("SYSTEM_RESERVE_RAM_GB", "2"))
 TELEMETRY_MAX_AGE_SECONDS = float(
     os.environ.get("COMFY_TELEMETRY_MAX_AGE_SECONDS", "120")
@@ -54,7 +54,7 @@ STRATA_RAM_RECLAIM_GB = float(
     os.environ.get("COMFY_STRATA_RAM_RECLAIM_GB", "20.3")
 )
 FREE_VRAM_AFTER_UNLOAD_GB = float(
-    os.environ.get("COMFY_FREE_VRAM_AFTER_UNLOAD_GB", "15")
+    os.environ.get("COMFY_FREE_VRAM_AFTER_UNLOAD_GB", "11")
 )
 # A manual "start ComfyUI" only boots the idle container; it does not run a
 # generation. Requiring the full job footprint there would block a harmless
@@ -158,12 +158,12 @@ async def get_capacity_report(
             "message": "Hardware telemetry reports no RAM/VRAM values yet.",
         })
 
-    # The incident combo: Strata holds the P100 and ~20 GB of RAM.
+    # The incident combo: Strata holds the GPU and ~20 GB of RAM.
     if "strata" in BLOCK_WHEN_LOADED and strata_model:
         blockers.append({
             "code": "strata_loaded",
             "message": (
-                f"Strata is holding the Tesla P100 with '{strata_model}' loaded "
+                f"Strata is holding the RTX 3060 with '{strata_model}' loaded "
                 f"(RAM {ram_percent:.1f}%, VRAM {vram_percent:.1f}%). Unload Strata "
                 "first (Server tab → Strata → Unload) and retry."
             ),
@@ -180,7 +180,7 @@ async def get_capacity_report(
     projected_ram_free_gb = round(ram_free_gb + reclaim_ram_gb, 1)
     projected_vram_free_gb = vram_free_gb
     if allow_unload and (llama_model or strata_model):
-        # Both unload paths release essentially the whole P100.
+        # Both unload paths release essentially the whole RTX 3060.
         projected_vram_free_gb = max(vram_free_gb, FREE_VRAM_AFTER_UNLOAD_GB)
 
     ram_needed_gb = round(req_ram_gb + SYSTEM_RESERVE_RAM_GB, 1)
@@ -215,7 +215,7 @@ async def get_capacity_report(
                 "code": "insufficient_vram",
                 "message": (
                     f"Not enough VRAM: {projected_vram_free_gb:.1f} GB would be free on "
-                    f"the Tesla P100, but a ComfyUI job needs "
+                    f"the RTX 3060, but a ComfyUI job needs "
                     f"{req_vram_gb:.1f} GB."
                 ),
             })

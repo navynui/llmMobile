@@ -9,10 +9,8 @@ from typing import Optional
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
-VRAM_TOTAL_PRIMARY_GB = 16.0   # Tesla P100
-VRAM_TOTAL_SECONDARY_GB = 6.0  # GTX 1060
+VRAM_TOTAL_GB = 12.0           # Single RTX 3060 12GB (shared by primary + Strata)
 VRAM_SAFE_MARGIN_GB = 2.0      # Reserve for KV cache / system
-VRAM_SAFE_MARGIN_GTX_GB = 1.0  # Reserve for GTX 1060
 
 HOST_STORAGE_TOTAL_GB = 464.0  # Root partition
 STORAGE_SAFE_MARGIN_GB = 20.0  # Minimum free space we require
@@ -150,27 +148,21 @@ async def check_model_size_gb(filename: str) -> Optional[float]:
 
 
 async def check_vram_gb(server: str = "primary") -> Optional[float]:
-    """Return the current VRAM usage in GB for a given server."""
+    """Return the current VRAM usage in GB on the shared RTX 3060."""
     stats = await check_system_stats()
-    if server == "secondary":
-        vram_pct = stats.get("vram_percent_gtx", 0.0)
-        if vram_pct:
-            return round((vram_pct / 100) * VRAM_TOTAL_SECONDARY_GB, 2)
-        return None
-    # Primary: prefer absolute vram_used_gb
     vram_used = stats.get("vram_used_gb")
     if vram_used and vram_used > 0:
         return round(vram_used, 2)
     vram_pct = stats.get("vram_percent", 0.0)
     if vram_pct:
-        return round((vram_pct / 100) * VRAM_TOTAL_PRIMARY_GB, 2)
+        return round((vram_pct / 100) * VRAM_TOTAL_GB, 2)
     return None
 
 
 async def get_loaded_model(server: str = "primary") -> Optional[str]:
     """Return the currently loaded model ID on a server, or None."""
     try:
-        endpoint = "/api/llm/models" if server == "primary" else "/api/llm-mini/models"
+        endpoint = "/api/llm-strata/models" if server == "strata" else "/api/llm/models"
         data = await _api_get(endpoint)
         for m in data.get("data", []):
             s = m.get("status")
@@ -182,7 +174,7 @@ async def get_loaded_model(server: str = "primary") -> Optional[str]:
 
 
 async def check_model_fits_vram(filename: str, server: str = "primary") -> tuple[bool, str]:
-    """Check if a model file is small enough to fit in the server's VRAM.
+    """Check if a model file is small enough to fit in the shared RTX 3060 VRAM.
 
     Returns (fits: bool, reason: str).
     """
@@ -190,25 +182,14 @@ async def check_model_fits_vram(filename: str, server: str = "primary") -> tuple
     if size_gb is None:
         return False, f"Model file '{filename}' not found in {MODELS_DIR}"
 
-    if server == "secondary":
-        max_model = VRAM_TOTAL_SECONDARY_GB - VRAM_SAFE_MARGIN_GTX_GB
-        if size_gb > max_model:
-            return False, (
-                f"Model {filename} is {size_gb:.1f} GB but GTX 1060 only has "
-                f"{VRAM_TOTAL_SECONDARY_GB} GB total. Max model size with margin: {max_model:.1f} GB. "
-                f"Try a smaller quant (Q4_K_M or lower) or use the primary server."
-            )
-        return True, f"Model {filename} ({size_gb:.1f} GB) fits on secondary GPU"
-
-    # Primary server
-    current_vram = await check_vram_gb("primary") or 0
-    free_vram = VRAM_TOTAL_PRIMARY_GB - current_vram
-    max_model = VRAM_TOTAL_PRIMARY_GB - VRAM_SAFE_MARGIN_GB
+    current_vram = await check_vram_gb() or 0
+    free_vram = VRAM_TOTAL_GB - current_vram
+    max_model = VRAM_TOTAL_GB - VRAM_SAFE_MARGIN_GB
 
     if size_gb > max_model:
         return False, (
-            f"Model {filename} is {size_gb:.1f} GB but Tesla P100 has "
-            f"{VRAM_TOTAL_PRIMARY_GB} GB total. Max model size with margin: {max_model:.1f} GB. "
+            f"Model {filename} is {size_gb:.1f} GB but the RTX 3060 has "
+            f"{VRAM_TOTAL_GB} GB total. Max model size with margin: {max_model:.1f} GB. "
             f"Try a smaller quant (Q4_K_M or lower)."
         )
 
@@ -220,7 +201,7 @@ async def check_model_fits_vram(filename: str, server: str = "primary") -> tuple
             f"Unload the current model first to free VRAM."
         )
 
-    return True, f"Model {filename} ({size_gb:.1f} GB) fits on primary GPU"
+    return True, f"Model {filename} ({size_gb:.1f} GB) fits on the RTX 3060"
 
 
 async def list_gguf_files() -> list[str]:

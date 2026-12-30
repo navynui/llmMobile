@@ -221,11 +221,9 @@ async def _default_response_factory(server_key: str, server_url: str, body: dict
     if "tools" in body:
         from services.tools import chat_with_tools
         return await chat_with_tools(req, server_url)
-    from services.chat_svc import proxy_chat, proxy_chat_mini, proxy_chat_strata
+    from services.chat_svc import proxy_chat, proxy_chat_strata
     if server_key == "strata":
         return await proxy_chat_strata(req)
-    if server_key == "mini":
-        return await proxy_chat_mini(req)
     return await proxy_chat(req)
 
 

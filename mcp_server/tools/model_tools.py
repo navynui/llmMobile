@@ -47,13 +47,13 @@ def register_tools(mcp: FastMCP):
 
         # Check which model is currently loaded
         loaded_primary = await get_loaded_model("primary")
-        loaded_secondary = await get_loaded_model("secondary")
+        loaded_strata = await get_loaded_model("strata")
 
         return json.dumps({
             "status": "ok",
             "models": models_info,
             "loaded_primary": loaded_primary,
-            "loaded_secondary": loaded_secondary,
+            "loaded_strata": loaded_strata,
             "total_models": len(models_info),
         })
 
@@ -70,7 +70,7 @@ def register_tools(mcp: FastMCP):
             "\n\n"
             "Parameters:\n"
             "- model: filename of the .gguf file (e.g. 'Meta-Llama-3.1-8B-Instruct.Q4_K_M.gguf')\n"
-            "- server: 'primary' (Tesla P100, 16 GB) or 'secondary' (GTX 1060, 6 GB)"
+            "- server: 'primary' (llama-server, RTX 3060 12 GB)"
         ),
     )
     async def load_model_tool(
@@ -79,10 +79,10 @@ def register_tools(mcp: FastMCP):
     ) -> str:
         """Load a model onto the specified server with VRAM safety checks."""
         # ── Validate server ─────────────────────────────────────────────────
-        if server not in ("primary", "secondary"):
+        if server != "primary":
             return json.dumps({
                 "status": "error",
-                "error": f"Invalid server '{server}'. Must be 'primary' or 'secondary'.",
+                "error": f"Invalid server '{server}'. Only 'primary' supports GGUF loads via this tool.",
             })
 
         # ── Validate filename ───────────────────────────────────────────────
@@ -141,7 +141,7 @@ def register_tools(mcp: FastMCP):
                     "server": server,
                 })
             # Unload first
-            unload_endpoint = "/api/llm/models/unload" if server == "primary" else "/api/llm-mini/models/unload"
+            unload_endpoint = "/api/llm/models/unload"
             try:
                 await _api_post(unload_endpoint, {"model": loaded})
             except Exception as e:
@@ -151,7 +151,7 @@ def register_tools(mcp: FastMCP):
                 })
 
         # ── Load the model ─────────────────────────────────────────────────
-        load_endpoint = "/api/llm/models/load" if server == "primary" else "/api/llm-mini/models/load"
+        load_endpoint = "/api/llm/models/load"
         try:
             result = await _api_post(load_endpoint, {"model": model})
 
@@ -192,20 +192,20 @@ def register_tools(mcp: FastMCP):
     @mcp.tool(
         name="unload_model",
         description=(
-            "Unload the currently loaded model from a llama-server instance, "
-            "freeing GPU VRAM. Always call this before loading a different model "
+            "Unload the currently loaded model from a managed inference server, "
+            "freeing the shared RTX 3060 VRAM. Always call this before loading a different model "
             "to avoid VRAM exhaustion."
             "\n\n"
             "Parameters:\n"
-            "- server: 'primary' (Tesla P100) or 'secondary' (GTX 1060)"
+            "- server: 'primary' (llama-server, RTX 3060 12 GB) or 'strata' (port 8090, RTX 3060 12 GB)"
         ),
     )
     async def unload_model_tool(server: str = "primary") -> str:
         """Unload the current model from the specified server."""
-        if server not in ("primary", "secondary"):
+        if server not in ("primary", "strata"):
             return json.dumps({
                 "status": "error",
-                "error": f"Invalid server '{server}'. Must be 'primary' or 'secondary'.",
+                "error": f"Invalid server '{server}'. Must be 'primary' or 'strata'.",
             })
 
         loaded = await get_loaded_model(server)
@@ -216,7 +216,7 @@ def register_tools(mcp: FastMCP):
                 "server": server,
             })
 
-        endpoint = "/api/llm/models/unload" if server == "primary" else "/api/llm-mini/models/unload"
+        endpoint = "/api/llm-strata/models/unload" if server == "strata" else "/api/llm/models/unload"
         try:
             result = await _api_post(endpoint, {"model": loaded})
 
@@ -259,7 +259,7 @@ def register_tools(mcp: FastMCP):
             "\n\n"
             "Parameters:\n"
             "- model: filename of the .gguf file to delete\n"
-            "- server: 'primary' (models.ini) or 'secondary' (modelg.ini) — which INI to clean up\n"
+            "- server: 'primary' (models.ini) — which INI to clean up\n"
             "- confirm: MUST be set to True to execute. This is a safety measure."
         ),
     )
@@ -295,10 +295,10 @@ def register_tools(mcp: FastMCP):
 
         # Check if the model is currently loaded — warn but allow
         loaded_primary = await get_loaded_model("primary")
-        loaded_secondary = await get_loaded_model("secondary")
+        loaded_strata = await get_loaded_model("strata")
         is_loaded = (
             (loaded_primary and loaded_primary.lower() == model.lower()) or
-            (loaded_secondary and loaded_secondary.lower() == model.lower())
+            (loaded_strata and loaded_strata.lower() == model.lower())
         )
 
         if is_loaded:
@@ -310,12 +310,12 @@ def register_tools(mcp: FastMCP):
                 ),
                 "model": model,
                 "loaded_primary": loaded_primary,
-                "loaded_secondary": loaded_secondary,
+                "loaded_strata": loaded_strata,
             })
 
         # Perform the deletion
         try:
-            endpoint = f"/models/{model}" if server == "primary" else f"/models-mini/{model}"
+            endpoint = f"/models/{model}"
             result = await _api_delete(endpoint)
             return json.dumps({
                 "status": "ok",
@@ -336,23 +336,23 @@ def register_tools(mcp: FastMCP):
     @mcp.tool(
         name="get_server_models",
         description=(
-            "Get the list of models currently known to a llama-server instance "
+            "Get the list of models currently known to a managed inference server "
             "(loaded and available presets). Use this to check what the server "
             "has loaded or what presets are available."
             "\n\n"
             "Parameters:\n"
-            "- server: 'primary' or 'secondary'"
+            "- server: 'primary' or 'strata'"
         ),
     )
     async def get_server_models_tool(server: str = "primary") -> str:
-        """Return the model status from llama-server's /models endpoint."""
-        if server not in ("primary", "secondary"):
+        """Return the model status from the server's /models endpoint."""
+        if server not in ("primary", "strata"):
             return json.dumps({
                 "status": "error",
-                "error": f"Invalid server '{server}'.",
+                "error": f"Invalid server '{server}'. Must be 'primary' or 'strata'.",
             })
 
-        endpoint = "/api/llm/models" if server == "primary" else "/api/llm-mini/models"
+        endpoint = "/api/llm-strata/models" if server == "strata" else "/api/llm/models"
         try:
             data = await _api_get(endpoint)
             models_list = []

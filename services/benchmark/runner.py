@@ -15,8 +15,8 @@ from services.vram_svc import capture_and_store_vram, wait_for_idle_trigger
 from utils.bench_log import BENCHMARK_LOG_DIR, BENCHMARK_EXECUTION_LOG, _rotate_benchmark_log_if_needed
 from utils.common import MODES_INI_PATH, MODELS_DIR
 from models.requests import JudgeRequest, BenchmarkRunRequest, BenchmarkQueueRequest
-from services.chat_svc import _get_loaded_model, _get_loaded_mini_model, _get_loaded_strata_model
-from services.model_svc import _get_preset_id_for_model, MINI_SERVER_URL
+from services.chat_svc import _get_loaded_model, _get_loaded_strata_model
+from services.model_svc import _get_preset_id_for_model
 from utils.common import get_quantization_from_name, get_strata_headers, get_strata_url
 from services.sse_svc import broadcast_notification
 from .state import _benchmark_progress, _benchmark_lock, _benchmark_running, set_benchmark_running, get_benchmark_lock, get_benchmark_running
@@ -92,8 +92,9 @@ RETRY_PAUSE_SECONDS = 5
 def _get_server_config(server: str = "primary") -> dict:
     """Return URLs, load/unload endpoints, and loaded-model helper for the given server.
 
-    Strata uses different load/unload endpoints (`/v1/load`, `/v1/unload`) than
-    the llama-server instances (`/models/load`, `/models/unload`).
+    Primary and Strata share the single RTX 3060 12GB. Strata uses different
+    load/unload endpoints (`/v1/load`, `/v1/unload`) than the primary
+    llama-server router (`/models/load`, `/models/unload`).
     """
     if server == "strata":
         strata_url = get_strata_url()
@@ -104,14 +105,6 @@ def _get_server_config(server: str = "primary") -> dict:
             "load_url": f"{strata_url}/v1/load",
             "unload_url": f"{strata_url}/v1/unload",
             "headers": get_strata_headers(),
-        }
-    if server == "secondary":
-        return {
-            "server_url": MINI_SERVER_URL,
-            "chat_url": f"{MINI_SERVER_URL}/v1/chat/completions",
-            "get_loaded": _get_loaded_mini_model,
-            "load_url": f"{MINI_SERVER_URL}/models/load",
-            "unload_url": f"{MINI_SERVER_URL}/models/unload",
         }
     return {
         "server_url": "http://llm-server:8080",
@@ -125,10 +118,10 @@ def _get_server_config(server: str = "primary") -> dict:
 async def _free_shared_gpu_for_judge(server: str, server_url: str):
     """Free GPU 0 before the Judge loads on the Primary server.
 
-    Strata and the Primary llama-server share the Tesla P100 (GPU 0). A Strata
-    benchmark leaves its ~15 GB model resident, so the Judge load (also on
-    GPU 0) fails with `cudaMalloc failed: out of memory`. Unload the Strata
-    model and wait for VRAM to drop before grading.
+    Strata and the primary llama-server share the RTX 3060 12GB. A Strata
+    benchmark leaves its model resident, so the Judge load on the primary
+    server would fail with `cudaMalloc failed: out of memory`. Unload the
+    Strata model and wait for VRAM to drop before grading.
     """
     if server != "strata":
         return
@@ -139,7 +132,7 @@ async def _free_shared_gpu_for_judge(server: str, server_url: str):
         log_benchmark(f"Unloading Strata model '{loaded}' to free GPU 0 for the Judge...")
         async with httpx.AsyncClient(timeout=30) as c:
             await c.post(f"{server_url}/v1/unload", json={"model": loaded}, headers=get_strata_headers())
-        # Wait for the P100's VRAM to be released before loading the Judge.
+        # Wait for the GPU VRAM to be released before loading the Judge.
         from services.vram_svc import get_model_vram_gb
         for _ in range(30):
             vram = get_model_vram_gb(server="primary")
@@ -471,7 +464,6 @@ async def run_benchmark_queue_task(models: list, judge_model_id: str, server: st
     api_url = cfg["chat_url"]
     get_loaded_model_fn = cfg["get_loaded"]
     load_model_url = cfg["load_url"]
-    mini_url = MINI_SERVER_URL
     _benchmark_progress["server"] = server
     _benchmark_progress["running"] = True
     _benchmark_progress["queue_running"] = True

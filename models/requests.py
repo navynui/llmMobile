@@ -1,7 +1,7 @@
 from pydantic import BaseModel, field_validator
 from typing import Optional, List
 
-_ALLOWED_SERVERS = ("primary", "secondary", "strata")
+_ALLOWED_SERVERS = ("primary", "strata")
 
 class ModelsIniRequest(BaseModel):
     content: str
@@ -77,6 +77,13 @@ class TemperatureSweepRequest(BaseModel):
     judge_model_id: Optional[str] = None
     server: str = "primary"
     temperatures: Optional[list[float]] = None
+
+    @field_validator("server")
+    @classmethod
+    def _validate_server(cls, v: str) -> str:
+        if v not in _ALLOWED_SERVERS:
+            raise ValueError(f"server must be one of {_ALLOWED_SERVERS}")
+        return v
 
 
 class JudgeRequest(BaseModel):

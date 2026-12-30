@@ -2,7 +2,7 @@
 
 > This document outlines coding standards, structural rules, and critical invariants for AI coding assistants working in the `llmMobile` repository.
 >
-> **Status:** All planned development phases (A–S + Phase T recovery tooling + Phase U App Manager control, now driving `localnginx` since it replaced `okf-graph` on 2026-12-06) are complete. The repository is fully modular, test-covered, and supports dual independent inference servers on separate GPUs with multi-run statistical aggregation, automated model categorization, host-side benchmark-data recovery scripts, and App Manager docker control for localnginx (ex okf-graph).
+> **Status:** All planned development phases (A–S + Phase T recovery tooling + Phase U App Manager control, now driving `localnginx` since it replaced `okf-graph` on 2026-12-06) are complete. As of **2026-12-30**, the host runs a single **RTX 3060 12 GB** GPU (replacing the Tesla P100 16 GB + GTX 1060 6 GB). `llmMobile` manages the primary `llama-server` (`llm-server`, port 8080) and **Strata** (`strata`, port 8090); `llama-server-mini` / `modelg.ini` / GTX 1060 UI & routes have been retired.
 
 ---
 
@@ -29,38 +29,31 @@ The app supports **server-side tool/function-calling** when the Chat tab's 🛠�
 All tool orchestration happens in `services/tools/chat.py` → `chat_with_tools()`. Tool rounds use non-streaming requests; the **final** assistant response is always streamed token-by-token with full `reasoning_content` preservation.
 
 ### Multi-Server Architecture
-The app manages **two independent `llama-server` instances** plus the **Strata inference endpoint**:
+The app manages **one `llama-server` instance (primary)** plus the **Strata inference endpoint**, both sharing the single **RTX 3060 12 GB** GPU:
 
 | Server | Container / Host | Port | GPU / Details | INI / Config |
 |---|---|---|---|---|
-| **Primary** | `llm-server` | 8080 | GPU 0 (Tesla P100) | `models.ini` |
-| **Secondary** | `llm-server-mini` | 8081 | GPU 1 (GTX 1060) | `modelg.ini` |
-| **Strata** | `strata` (`localhost:8090`) | 8090 | Pascal CUDA12, `strata-q4-lite` 0.1.75.1 | Auto-detected (`/models`) |
+| **Primary** | `llm-server` | 8080 | GPU 0 (RTX 3060 12 GB) | `models.ini` |
+| **Strata** | `strata` (`localhost:8090`) | 8090 | GPU 0 (RTX 3060 12 GB), `strata:0.2.44-qwen4-pascal-gsqmtp` | Auto-detected (`/models`) |
 
-Primary and Secondary share the `/models` volume with dedicated INI files, while Strata exposes port 8090 (`host.docker.internal:8090` / `localhost:8090`) accessible from the Chat tab. Strata v0.2.x gates `/models`, `/v1/load`, `/v1/unload`, `/v1/chat/completions`, `/props` and `/slots` behind an API key: set `STRATA_API_KEY` or `STRATA_API_KEY_FILE` (the llmaCPP compose mounts Strata's state dir at `/run/strata-state`). All Strata calls send `Authorization: Bearer <key>` via `utils.common.get_strata_headers()`.
+The former Secondary server (`llm-server-mini`, port 8081, GTX 1060, `modelg.ini`) was retired on **2026-12-30** when the Tesla P100 16 GB + GTX 1060 6 GB were replaced with a single RTX 3060 12 GB. Historical `"secondary"` benchmark rows stay in `llm_bench.db` and render as retired (`GTX 1060 (6GB · retired)`).
 
-**The Strata *model* changed (2026-12-06); the container name did not.** The container is
-`strata`, exactly as it always was, but now runs **Qwen4-35B-A3B Compact** on
-`strata:0.2.28-qwen4-pascal` instead of Inkling-2-Mini SQ-10 on
-`ghcr.io/niko1221/strata:0.2.21-cuda12`. It is deployed from `~/dev/strata`, never from this repo.
+Strata exposes port 8090 (`host.docker.internal:8090` / `localhost:8090`) and is deployed from `~/dev/strata`, never from this repo. When Strata runs with an API key, `STRATA_API_KEY` or `STRATA_API_KEY_FILE` (the llmaCPP compose mounts Strata's state dir at `/run/strata-state`) supplies `Authorization: Bearer <key>` via `utils.common.get_strata_headers()`. When Strata runs with `STRATA_NO_API_KEY=1`, it enforces DNS rebinding host checking (`allowed_hosts` / `STRATA_ALLOWED_HOSTS` must allow `host.docker.internal:8090` for container-to-host `/slots` and `/v1/chat/completions`).
 
 Because everything in this app identifies a Strata server by **port 8090** rather than by container
-name, exactly one line of code needed to change:
+name, `services/docker_svc.py` keeps `STRATA_STOP_TIMEOUT = 120` (the SDK's timeout overrides the
+container's `stop_grace_period`, and a large model unload does not fit in 10 s — it ends in a SIGKILL
+mid-unload).
 
-- `services/docker_svc.py`: `STRATA_STOP_TIMEOUT = 120` replaces `stop(timeout=10)` /
-  `restart(timeout=10)`. The SDK's timeout overrides the container's `stop_grace_period`, and a
-  34 GB model unload does not fit in 10 s — it ends in a SIGKILL mid-unload.
-
-The registry entry, `vram_svc.py`, `get_logs()` and the frontend all still name the container
+The registry entry, `vram_svc.py`, `get_logs()` and the frontend all name the container
 `strata`, and the server key stays `"strata"` for the API routes
 (`/api/llm-strata/...`, `/api/chat-strata/completions`), `_SERVER_URLS`, `is_strata_url()` and the
 idle watchdog. The image is `llmacpp-llm-mobile:latest` — one image, one tag, the default compose
 build tag (`~/llmaCPP/docker-compose.yml` sets `STRATA_URL` explicitly).
 
-The Strata API key is unchanged: the same state volume is mounted at `/run/strata-state`, so no
-credential moved. Note that Strata now holds essentially the whole P100 — 14.1 of 16 GiB of VRAM
-and ~27 of 31 GiB of RAM, because the newer engine locks its 20.3 GiB PLE table in RAM — so while
-Strata is serving, the Primary llama-server cannot load a large model either.
+Because both stacks share the single **12 GiB RTX 3060**, only one heavy model can be resident at a
+time. Strata currently serves **Swift-Qwen4-35B-A3B** and **Qwen4-35B-A3B** GSQ-RCO IQ3_XXS packs
+with `PLE_IO=ram` (~10.7 GB PLE in RAM plus experts, `STRATA_LAZY=1`, `STRATA_IDLE_UNLOAD_S=900`).
 
 **Qwen4's thinking level is set here, in the client.** Qwen4-35B-A3B reasons by default
 (`effort=high`), and Strata has no server-side setting that survives a restart: the entrypoint
@@ -70,12 +63,12 @@ start, and the launcher deletes the shared Chat-settings file. So `utils/common.
 — `services/chat_svc.py:proxy_chat_strata` (the Chat tab) and the tool rounds in
 `services/tools/chat.py` (only for a Strata URL; llama-server would not know the parameter).
 
-Measured on this P100 (temperature 1.0): a coding task costs 689 tokens / 13.3 s at `high` and
-164 tokens / 11.1 s at `low`, both answers correct; `off` is fastest (1.9 s) but answered the same
-task *wrong* (plain recursion, no memo), so it is opt-in, never the default. A request that names
-`reasoning_effort` itself, or speaks to the template through `chat_template_kwargs`
-(`reasoning_effort` / `enable_thinking`), always keeps its own choice — the default only fills a
-gap. Benchmarks are deliberately not touched: their numbers must stay comparable across runs.
+Measured at temperature 1.0: a coding task is correct at `low` (far fewer thinking tokens than
+`high`), while `off` is fastest but answered the same task *wrong*, so it is opt-in, never the
+default. A request that names `reasoning_effort` itself, or speaks to the template through
+`chat_template_kwargs` (`reasoning_effort` / `enable_thinking`), always keeps its own choice — the
+default only fills a gap. Benchmarks are deliberately not touched: their numbers must stay
+comparable across runs.
 
 
 ### ComfyUI On-Demand Lifecycle
@@ -136,10 +129,10 @@ The backend is a **thin FastAPI router** (`app/main.py`) that delegates all busi
   row ready for ever, so deleted models (`inkling-2-mini-sq-10`, `qwen3.8-flash-next-coder-iq1_m`)
   kept showing up as online. Fetched once per request; if the list cannot be read the rows fail
   closed to retired, the same direction as an empty INI.
-* **`docker_svc.py`**: Container lifecycle (start/stop/restart for both `llama-server` and `llama-server-mini` + App Manager containers `llm-mobile`/`comfyui`/`localnginx`/`kokoro-tts` via `_MANAGED_APP_CONTAINERS` + `get_status()` → `localnginx`), system stats via MQTT (Tesla P100 + GTX 1060), log retrieval, self-healing MQTT telemetry listener (reconnect + stale-data watchdog).
-* **`llm_lifecycle.py`**: LLM idle-unload watchdog — gated by `LLM_IDLE_UNLOAD_ENABLED` (default `1`), unloads the loaded model from each llama-server instance and Strata after `LLM_IDLE_UNLOAD_SECONDS` (default 600s) of no inference activity to free VRAM per GPU and system RAM (Strata resident experts); guarded against benchmarks and active ComfyUI generation. Mirrors the ComfyUI idle-watchdog pattern. Benchmark grading unloads its Judge explicitly (`services/judge/judge.py::unload_judge_model`), so this watchdog is the backstop for manually loaded models, not the only cleanup path.
-* **`model_svc.py`**: Model scanning, loading, INI management (`models.ini` + `modelg.ini`), weight deletion — supports both primary and mini servers.
-* **`chat_svc.py`**: Multi-round LLM prompt orchestration, streaming responses — supports primary (`/api/chat/completions`), mini (`/api/chat-mini/completions`), and strata (`/api/chat-strata/completions`) servers.
+* **`docker_svc.py`**: Container lifecycle (start/stop/restart for `llama-server` and `strata` + App Manager containers `llm-mobile`/`comfyui`/`localnginx`/`kokoro-tts` via `_MANAGED_APP_CONTAINERS` + `get_status()` → `localnginx`), system stats via MQTT (single RTX 3060 12 GB; legacy `*_gtx` cache keys remain 0 for compatibility), log retrieval, self-healing MQTT telemetry listener (reconnect + stale-data watchdog).
+* **`llm_lifecycle.py`**: LLM idle-unload watchdog — gated by `LLM_IDLE_UNLOAD_ENABLED` (default `1`), unloads the loaded model from `llama-server` and `strata` after `LLM_IDLE_UNLOAD_SECONDS` (default 600s) of no inference activity to free the shared RTX 3060 VRAM and system RAM (Strata resident experts); guarded against benchmarks and active ComfyUI generation. Mirrors the ComfyUI idle-watchdog pattern. Benchmark grading unloads its Judge explicitly (`services/judge/judge.py::unload_judge_model`), so this watchdog is the backstop for manually loaded models, not the only cleanup path.
+* **`model_svc.py`**: Model scanning, loading, INI management (`models.ini`), weight deletion — supports primary `llama-server` and Strata model discovery/vision checks.
+* **`chat_svc.py`**: Multi-round LLM prompt orchestration, streaming responses — supports primary (`/api/chat/completions`) and strata (`/api/chat-strata/completions`) servers.
 
 * **`sse_svc.py`**: Server-Sent Event subscription management.
 * **`gallery_svc.py`**: Image gallery CRUD, metadata extraction, file cleanup.
@@ -192,8 +185,8 @@ A modular Single Page Application (SPA) utilizing **Lit (Reactive Web Components
   - `_styles.js`, `_logic.js` (folder browsing, metadata fetch, delete/move), `_templates.js` (grid, viewer, inspector)
 
 * **`src/components/server-tab.js`** + **`server-tab/`**:
-  - `_styles.js`, `_logic.js` (status polling, SSE, server actions, INI save/scan for both primary and mini), `_templates.js` (dual-server status, dual model config editors, downloader, logs)
-  - Composes `<server-status-card>` (dual LLM servers with per-server Start/Stop/Restart), `<models-config-editor>` (reused for both `models.ini` and `modelg.ini`), `<model-downloader>`, `<server-logs>` (children kept whole)
+  - `_styles.js`, `_logic.js` (status polling, SSE, server actions, INI save/scan for primary), `_templates.js` (primary + Strata status, `models.ini` config editor, downloader, logs)
+  - Composes `<server-status-card>` (primary `llama-server` + `strata` with per-server Start/Stop/Restart), `<models-config-editor>` (`models.ini`), `<model-downloader>`, `<server-logs>` (children kept whole)
 
 * **`src/components/model-downloader.js`** + **`model-downloader/`**:
   - `_styles.js`, `_logic.js` (HF search, download queue polling), `_templates.js`
@@ -399,7 +392,6 @@ When writing or editing filesystem operations, always map paths according to the
 | **SQLite DB** | `/app/llm_bench.db` | `/home/nui/llmaCPP/llm_bench.db` |
 | **GGUF Models** | `/models/` | `/home/nui/llmaCPP/models/` |
 | **Models INI (Primary)** | `/models/models.ini` | `/home/nui/llmaCPP/models/models.ini` |
-| **Models INI (Secondary)** | `/models/modelg.ini` | `/home/nui/llmaCPP/models/modelg.ini` |
 | **Benchmark Results** | `/app/benchmark_results/` | `/home/nui/llmaCPP/benchmark_results/` |
 | **Gold Standard Answers** | `/app/answers1.json` | `/home/nui/llmaCPP/answers1.json` |
 
@@ -460,7 +452,7 @@ The entire codebase has been refactored from monolithic files into focused, sing
 ### ComfyUI Capacity Guard (Phase V)
 - **Phase V – Pre-flight RAM/VRAM gate for ComfyUI**: `services/comfy/capacity.py` refuses to start or queue a ComfyUI job when the host cannot hold it, and returns a structured report (`blocked`, `reason`, `blockers`, `required`, `available`, `loaded`). It exists because an agent-submitted image job auto-started ComfyUI while Strata held ~20 GB of RAM and the P100, and the 32 GB host livelocked in zram reclaim on 2026-12-11.
 - Enforcement points: `ensure_comfy_ready()` (queue worker / persisted-queue retry), `start_comfy()` (manual Generator button, `allow_unload=False`), `submit_to_queue()` / `submit_edit_to_queue()` (HTTP 503 with the reason, skipped when a generation is already active because a follow-up only appends work).
-- Telemetry comes from the MQTT cache only; the guard **fails closed** when the last reading is older than `COMFY_TELEMETRY_MAX_AGE_SECONDS` (default 120s). It blocks when a model is loaded on a server listed in `COMFY_BLOCK_WHEN_LOADED` (default `strata`) and when projected free RAM/VRAM is below `COMFY_REQUIRED_RAM_GB + SYSTEM_RESERVE_RAM_GB` (default 22+2 GB) / `COMFY_REQUIRED_VRAM_GB` (default 12 GB).
+- Telemetry comes from the MQTT cache only; the guard **fails closed** when the last reading is older than `COMFY_TELEMETRY_MAX_AGE_SECONDS` (default 120s). It blocks when a model is loaded on a server listed in `COMFY_BLOCK_WHEN_LOADED` (default `strata`) and when projected free RAM/VRAM is below `COMFY_REQUIRED_RAM_GB + SYSTEM_RESERVE_RAM_GB` (default 22+2 GB) / `COMFY_REQUIRED_VRAM_GB` (default 10 GB; `COMFY_FREE_VRAM_AFTER_UNLOAD_GB` default 11 GB on the RTX 3060 12 GB).
 - Callers get the report up front: `GET /api/comfyui/capacity` and the MCP `generate_image` tool returns `{"status": "blocked", "error": ..., "capacity": ...}` before it POSTs. `force_generate` does **not** bypass the host gate; the operator escape hatch is `COMFY_CAPACITY_ENFORCE=0`.
 - `swap_vram_for_generation()` is still the thing that unloads llama-server/Strata once a job is admitted. The guard deliberately treats a loaded `strata` as a blocker (`allow_unload=True` still refuses it) rather than relying on the unload, because the two workloads together do not fit on this host.
 

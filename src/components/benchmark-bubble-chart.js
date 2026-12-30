@@ -1,7 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import Chart from 'chart.js/auto';
 
-// Color interpolation for PRIMARY server (Tesla P100) — pale gray → deep teal
+// Color interpolation for PRIMARY server (llama-server · RTX 3060) — pale gray → deep teal
 function interpolateColorPrimary(tokensSec) {
   const min = 15, max = 85;
   const t = Math.max(0, Math.min(1, (tokensSec - min) / (max - min)));
@@ -11,20 +11,20 @@ function interpolateColorPrimary(tokensSec) {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
-// Color interpolation for SECONDARY server (GTX 1060) — pale gray → deep amber/orange
-function interpolateColorSecondary(tokensSec) {
+// Color interpolation for STRATA server (RTX 3060) — pale gray → deep blue
+function interpolateColorStrata(tokensSec) {
   const min = 15, max = 85;
   const t = Math.max(0, Math.min(1, (tokensSec - min) / (max - min)));
-  const r = Math.round(229 + (217 - 229) * t);
-  const g = Math.round(231 + (119 - 231) * t);
-  const b = Math.round(235 + (6 - 235) * t);
+  const r = Math.round(229 + (59 - 229) * t);
+  const g = Math.round(231 + (130 - 231) * t);
+  const b = Math.round(235 + (246 - 235) * t);
   return `rgb(${r}, ${g}, ${b})`;
 }
 
 function getBubbleColor(item) {
   if (!item || !item.tokens_sec) return 'rgba(156, 163, 175, 0.4)';
-  if (item.server === 'secondary') {
-    return interpolateColorSecondary(item.tokens_sec);
+  if (item.server === 'strata') {
+    return interpolateColorStrata(item.tokens_sec);
   }
   return interpolateColorPrimary(item.tokens_sec);
 }
@@ -268,7 +268,7 @@ export class BenchmarkBubbleChart extends LitElement {
           runs_count: b.runs_count ?? 1,
           status: b.status || 'testing',
           vram_gb: b.vram_gb,
-          vram_total_gb: b.vram_total_gb || (b.server === 'secondary' ? 6 : 16),
+          vram_total_gb: b.vram_total_gb || 12,
           server: b.server || 'primary',
         });
       }
@@ -282,19 +282,19 @@ export class BenchmarkBubbleChart extends LitElement {
         borderColor: (ctx) => {
           const item = ctx.dataset.data[ctx.dataIndex];
           if (!item) return 'rgba(255,255,255,0.3)';
-          if (item.server === 'secondary') return '#f59e0b';
+          if (item.server === 'strata') return '#60a5fa';
           return item.status === 'good' ? '#14b8a6' : '#9ca3af';
         },
         borderWidth: (ctx) => {
           const item = ctx.dataset.data[ctx.dataIndex];
           if (!item) return 1;
-          if (item.server === 'secondary') return 2.5;
+          if (item.server === 'strata') return 2.5;
           return item.status === 'good' ? 2 : 1.5;
         },
         borderDash: (ctx) => {
           const item = ctx.dataset.data[ctx.dataIndex];
           if (!item) return [];
-          if (item.server === 'secondary') return [4, 3];
+          if (item.server === 'strata') return [4, 3];
           return item.status !== 'good' ? [6, 4] : [];
         },
         // Bubble area encodes VRAM utilization % (larger = fuller GPU).
@@ -302,7 +302,7 @@ export class BenchmarkBubbleChart extends LitElement {
         pointRadius: (ctx) => {
           const item = ctx.dataset.data[ctx.dataIndex];
           if (!item) return 7;
-          const total = item.vram_total_gb || 16.0;
+          const total = item.vram_total_gb || 12.0;
           const vram = item.vram_gb || 0;
           const pct = Math.min(1, vram / total);
           return 5 + pct * 8;
@@ -373,11 +373,11 @@ export class BenchmarkBubbleChart extends LitElement {
             label: (item) => {
               const d = item.raw;
               if (!d) return '';
-              const total = d.vram_total_gb || (d.server === 'secondary' ? 6 : 16);
+              const total = d.vram_total_gb || 12;
               const vram = d.vram_gb || 0;
               const pct = total > 0 ? Math.round((vram / total) * 100) : 0;
               const lines = [];
-              lines.push(`Server: ${d.server === 'secondary' ? 'GTX 1060 (Secondary)' : 'Tesla P100 (Primary)'}`);
+              lines.push(`Server: ${d.server === 'strata' ? 'Strata (RTX 3060)' : 'Primary (RTX 3060)'}`);
               if (d.quant) lines.push(`Quantization: ${d.quant}`);
               if (d.vram_gb !== null && d.vram_gb !== undefined) {
                 lines.push(`VRAM: ${d.vram_gb} GB / ${total} GB (${pct}%)`);
@@ -425,15 +425,15 @@ export class BenchmarkBubbleChart extends LitElement {
     return html`
       <div class="card">
         <h3>📊 VRAM vs Score — Model Comparison</h3>
-        <h4>Bubble size: VRAM utilization · Color: inference speed · Border: solid=primary, dashed=secondary · White bar: score ± stddev (multi-run)</h4>
+        <h4>Bubble size: VRAM utilization · Color: inference speed · Border: solid=primary, dashed=strata · White bar: score ± stddev (multi-run)</h4>
         <div class="legend">
           <div class="legend-item">
             <div class="legend-dot" style="background: #14b8a6;"></div>
-            <span>Primary (Tesla P100)</span>
+            <span>Primary (RTX 3060)</span>
           </div>
           <div class="legend-item">
-            <div class="legend-dot" style="background: #f59e0b;"></div>
-            <span>Secondary (GTX 1060)</span>
+            <div class="legend-dot" style="background: #60a5fa;"></div>
+            <span>Strata (RTX 3060)</span>
           </div>
         </div>
         <div class="chart-container">

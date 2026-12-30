@@ -10,7 +10,7 @@ from mcp_server.utils import (
     get_loaded_model,
 )
 
-VALID_SERVERS = ["llama-server", "llama-server-mini"]
+VALID_SERVERS = ["llama-server", "strata"]
 
 
 def register_tools(mcp: FastMCP):
@@ -22,8 +22,8 @@ def register_tools(mcp: FastMCP):
         name="get_server_status",
         description=(
             "Get the status of all managed containers: llm-mobile (the dashboard), "
-            "llama-server (primary, port 8080, Tesla P100), "
-            "llama-server-mini (secondary, port 8081, GTX 1060), "
+            "llama-server (primary, port 8080, RTX 3060 12 GB), "
+            "strata (port 8090, RTX 3060 12 GB), "
             "and comfyui (image generation)."
         ),
     )
@@ -69,12 +69,12 @@ def register_tools(mcp: FastMCP):
     @mcp.tool(
         name="start_server",
         description=(
-            "Start a llama-server instance. The server will begin listening for "
+            "Start a managed inference server instance. The server will begin listening for "
             "chat completions and model loading requests."
             "\n\n"
             "Parameters:\n"
-            "- server: 'llama-server' (primary, Tesla P100) or "
-            "'llama-server-mini' (secondary, GTX 1060)"
+            "- server: 'llama-server' (primary, port 8080, RTX 3060 12 GB) or "
+            "'strata' (port 8090, RTX 3060 12 GB)"
         ),
     )
     async def start_server_tool(server: str = "llama-server") -> str:
@@ -104,14 +104,14 @@ def register_tools(mcp: FastMCP):
     @mcp.tool(
         name="stop_server",
         description=(
-            "Stop a llama-server instance. The container is stopped and removed. "
+            "Stop a managed inference server instance. The container is stopped and removed. "
             "Any loaded model is unloaded from GPU memory."
             "\n\n"
             "WARNING: If a benchmark is running, stopping the server will cause "
             "the benchmark to fail. Check benchmark status first."
             "\n\n"
             "Parameters:\n"
-            "- server: 'llama-server' or 'llama-server-mini'\n"
+            "- server: 'llama-server' or 'strata'\n"
             "- force: if True, stop even if a benchmark is running (default False)"
         ),
     )
@@ -152,13 +152,13 @@ def register_tools(mcp: FastMCP):
     @mcp.tool(
         name="restart_server",
         description=(
-            "Restart a llama-server instance (stop + start). "
-            "Use this after changing the server's INI config to apply changes."
+            "Restart a managed inference server instance (stop + start). "
+            "Use this after changing the server's config to apply changes."
             "\n\n"
             "WARNING: Interrupts any active inference. Check benchmark status first."
             "\n\n"
             "Parameters:\n"
-            "- server: 'llama-server' or 'llama-server-mini'\n"
+            "- server: 'llama-server' or 'strata'\n"
             "- force: if True, restart even if a benchmark is running (default False)"
         ),
     )
@@ -202,8 +202,8 @@ def register_tools(mcp: FastMCP):
             "model loading failures, server crashes, or inference issues."
             "\n\n"
             "Parameters:\n"
-            "- container: container name — 'llm-server', 'llm-server-mini', "
-            "'llm-mobile', or 'comfyui' (default 'llm-server')\n"
+            "- container: container name — 'llm-server', 'strata', "
+            "'llm-mobile', 'comfyui', 'localnginx', or 'kokoro-tts' (default 'llm-server')\n"
             "- lines: number of log lines to fetch (default 100)"
         ),
     )
@@ -236,7 +236,7 @@ def register_tools(mcp: FastMCP):
         description=(
             "Get live hardware telemetry from the system: CPU temperature and "
             "utilization, RAM usage, GPU temperature and utilization, VRAM usage "
-            "for both Tesla P100 and GTX 1060, and disk storage. "
+            "for the RTX 3060 12 GB, and disk storage. "
             "Data is sourced from Home Assistant via MQTT."
         ),
     )
@@ -255,18 +255,11 @@ def register_tools(mcp: FastMCP):
                         "used_pct": stats.get("ram_percent"),
                     },
                     "gpu_primary": {
-                        "name": "Tesla P100",
+                        "name": "RTX 3060",
                         "temperature_c": stats.get("gpu_temp"),
                         "utilization_pct": stats.get("gpu_util"),
                         "vram_pct": stats.get("vram_percent"),
-                        "vram_total_gb": 16.0,
-                    },
-                    "gpu_secondary": {
-                        "name": "GTX 1060",
-                        "temperature_c": stats.get("gpu_temp_gtx"),
-                        "utilization_pct": stats.get("gpu_util_gtx"),
-                        "vram_pct": stats.get("vram_percent_gtx"),
-                        "vram_total_gb": 6.0,
+                        "vram_total_gb": 12.0,
                     },
                     "storage": {
                         "total_gb": stats.get("storage_total_gb"),

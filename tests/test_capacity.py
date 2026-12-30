@@ -100,7 +100,7 @@ def test_llama_model_is_reclaimable():
     report = _report(50.0, 85.0, llama="qwen3-14b")
     assert report["blocked"] is False
     assert report["available"]["ram_projected_free_gb"] == pytest.approx(24.0)
-    assert report["available"]["vram_projected_free_gb"] == pytest.approx(15.0)
+    assert report["available"]["vram_projected_free_gb"] == pytest.approx(11.0)
 
 
 def test_llama_model_not_reclaimable_when_unload_forbidden():

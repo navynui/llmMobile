@@ -6,8 +6,8 @@ compute GB values, and persist them per-model in the DB.
 Also provides a shared idle-trigger monitor so benchmark and model-load flows
 don't duplicate log-watching logic.
 
-Supports per-server VRAM reading for primary (Tesla P100) and secondary
-(GTX 1060) GPU.
+Reads the single shared RTX 3060 12GB GPU for both the primary llama-server
+and Strata. Telemetry comes exclusively from MQTT.
 """
 
 import asyncio
@@ -16,7 +16,7 @@ from typing import Optional
 
 from utils.db_utils import get_db_conn, _clean_model_id
 from services.docker_svc import get_system_stats
-from utils.common import VRAM_TOTAL_GB, VRAM_TOTAL_GB_GTX
+from utils.common import VRAM_TOTAL_GB
 
 # Track which model_ids have already captured VRAM to avoid redundant updates.
 _captured_vram: dict[str, float] = {}
@@ -25,23 +25,14 @@ _captured_vram: dict[str, float] = {}
 def get_model_vram_gb(server: str = "primary") -> Optional[float]:
     """Read live VRAM from the telemetry pipeline and return GB used.
 
-    Reads from the appropriate GPU based on *server*:
-      - "primary"   → Tesla P100  (16 GB), stats key vram_percent
-      - "secondary" → GTX 1060     (6 GB), stats key vram_percent_gtx
-      - "strata"    → shares GPU 0 with Primary (Strata container `strata`, Qwen4-35B-A3B on the P100)
+    Both primary and Strata share the single RTX 3060 12GB, so *server*
+    selects the logical server only; telemetry is always the same GPU.
 
     Returns None if telemetry is missing or zero (model not loaded / idle).
     """
     stats = get_system_stats()
 
-    if server == "secondary":
-        vram_pct = stats.get("vram_percent_gtx", 0.0)
-        if not vram_pct:
-            return None
-        return round((vram_pct / 100) * VRAM_TOTAL_GB_GTX, 2)
-
-    # Primary and Strata both live on GPU 0 (Tesla P100). Prefer absolute value
-    # from nvidia-smi (memory.used in MB → GB).
+    # Prefer the absolute VRAM value reported by MQTT telemetry.
     vram_used_gb = stats.get("vram_used_gb")
     if vram_used_gb is not None and vram_used_gb > 0:
         return round(vram_used_gb, 2)
@@ -94,14 +85,14 @@ async def capture_and_store_vram(model_id: str, status: str = "good", timeout: f
     the model loads, so an immediate read may return stale/zero data.
 
     When *run_id* is provided, VRAM is stored in test_runs.vram_gb (per-run)
-    in addition to models.vram_gb. This ensures models tested on multiple
-    GPUs retain correct per-server VRAM values.
+    in addition to models.vram_gb so benchmark history keeps the VRAM reading
+    captured for that specific run.
 
     Args:
         model_id: Model identifier.
         status: Status label to persist in the DB.
         timeout: Seconds to wait for a non-zero reading before giving up.
-        server: Which GPU to read from ("primary" or "secondary").
+        server: Logical server ("primary" or "strata"); both share the GPU.
         run_id: If provided, also persist VRAM in the test_runs row.
     """
     global _captured_vram
@@ -161,8 +152,6 @@ async def wait_for_idle_trigger(log_client=None, timeout: float = 30.0, server: 
         from utils.common import get_strata_headers, get_strata_url
         base_url = get_strata_url()
         headers = get_strata_headers()
-    elif server == "secondary":
-        base_url = "http://llm-server-mini:8080"
     else:
         base_url = "http://llm-server:8080"
     start = time.time()
@@ -197,7 +186,7 @@ async def wait_for_idle_trigger(log_client=None, timeout: float = 30.0, server: 
         try:
             from services.docker_svc import get_logs as _get_logs
 
-            container_name = "llm-server-mini" if server == "secondary" else "strata" if server == "strata" else "llm-server"
+            container_name = "strata" if server == "strata" else "llm-server"
             logs_resp = await asyncio.get_event_loop().run_in_executor(
                 None, lambda: _get_logs(container_name, lines=100)
             )

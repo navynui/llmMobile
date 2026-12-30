@@ -25,6 +25,8 @@ _stats_cache: dict = {"data": {
   "cpu_temp": 0.0, "cpu_util": 0.0, "ram_percent": 0.0,
   "gpu_temp": 0.0, "gpu_util": 0.0, "vram_percent": 0.0,
   "storage_percent": 0.0, "storage_used_gb": 0.0, "storage_total_gb": _HOST_STORAGE_TOTAL_GB,
+  # Legacy GTX topic keys stay present (always 0) for UI/API compatibility;
+  # the retired GTX 1060 topics are published as zero by llmWEB.
   "gpu_temp_gtx": 0.0, "gpu_util_gtx": 0.0, "vram_percent_gtx": 0.0,
 }}
 _stats_lock = threading.Lock()
@@ -47,19 +49,17 @@ def set_docker_client(client):
     _docker_client = client
 
 _MANAGED_LLM_SERVERS = [
-    {"name": "llama-server",      "container": "llm-server",      "label": "Primary (llama-server)"},
-    {"name": "llama-server-mini", "container": "llm-server-mini", "label": "Secondary (llama-server-mini)"},
-    # Strata (port 8090). Since 2026-12-06 the container is called `strata` again, but it now
-    # runs Qwen4-35B-A3B Compact on strata:0.2.28-qwen4-pascal instead of Inkling-2-Mini SQ-10
-    # on ghcr.io/niko1221/strata:0.2.21-cuda12. Deployed from ~/dev/strata.
-    # The server KEY stays "strata": the URL, the API routes (/api/llm-strata/...) and the
-    # idle watchdog all key off port 8090, not the container name.
-    {"name": "strata",            "container": "strata",          "label": "Strata (strata)"},
+    {"name": "llama-server", "container": "llm-server", "label": "Primary (llama-server · RTX 3060)"},
+    # Strata (port 8090), deployed from ~/dev/strata. The server KEY stays
+    # "strata": the URL, API routes (/api/llm-strata/...) and idle watchdog all
+    # key off port 8090. Both stacks share the single RTX 3060.
+    {"name": "strata",       "container": "strata",     "label": "Strata (strata · RTX 3060)"},
 ]
 
-# Unloading a Strata model is not instant: the Qwen4 pack plus its PLE table is ~34 GB and the
-# engine unloads it on SIGTERM. `docker stop(timeout=N)` overrides the container's own
-# stop_grace_period, so 10 s would SIGKILL it mid-unload; match the compose value (2 m).
+# Unloading a Strata model is not instant: the Qwen4 pack plus its PLE table
+# is large and the engine unloads it on SIGTERM. `docker stop(timeout=N)`
+# overrides the container's own stop_grace_period, so 10 s would SIGKILL it
+# mid-unload; match the compose value (2 m).
 STRATA_STOP_TIMEOUT = 120
 
 
@@ -426,15 +426,16 @@ def get_logs(container_name: str = "llm-server", lines: int = 100):
 
 
 async def get_server_slots_status() -> list[dict]:
-    """Check /slots on both llama-server instances to see if they're busy.
+    """Check /slots on the two managed inference servers to see if they're busy.
 
     Returns a list with one dict per server:
       {
         "name": "llama-server",
         "container": "llm-server",
-        "label": "Primary (llama-server)",
+        "label": "Primary (llama-server · RTX 3060)",
         "slots": [...],       # raw slot data from /slots endpoint
         "processing": bool,   # True if any slot is actively processing
+        "loaded_model": str | None,
         "error": str | None,  # error message if call failed
       }
     """
@@ -443,11 +444,7 @@ async def get_server_slots_status() -> list[dict]:
     results = []
     for entry in _MANAGED_LLM_SERVERS:
         headers = None
-        if entry["name"] == "llama-server":
-            base_url = "http://llm-server:8080"
-        elif entry["name"] == "llama-server-mini":
-            base_url = "http://llm-server-mini:8080"
-        elif entry["name"] == "strata":
+        if entry["name"] == "strata":
             from utils.common import get_strata_headers, get_strata_url
             base_url = get_strata_url()
             headers = get_strata_headers()

@@ -20,19 +20,24 @@ def register_tools(mcp: FastMCP):
             "This shows which models are configured and their load settings."
             "\n\n"
             "Parameters:\n"
-            "- server: 'primary' (models.ini) or 'secondary' (modelg.ini)"
+            "- server: 'primary' (models.ini)"
         ),
     )
     async def get_ini_config_tool(server: str = "primary") -> str:
         """Read the server's INI config file."""
-        endpoint = "/api/models_ini" if server == "primary" else "/api/models_mini_ini"
+        if server != "primary":
+            return json.dumps({
+                "status": "error",
+                "error": f"Invalid server '{server}'. Must be 'primary'.",
+            })
+        endpoint = "/api/models_ini"
         try:
             data = await _api_get(endpoint)
             content = data.get("content", "")
             return json.dumps({
                 "status": "ok",
                 "server": server,
-                "config_file": "models.ini" if server == "primary" else "modelg.ini",
+                "config_file": "models.ini",
                 "content": content,
             })
         except Exception as e:
@@ -56,7 +61,7 @@ def register_tools(mcp: FastMCP):
             "restart the server to apply."
             "\n\n"
             "Parameters:\n"
-            "- server: 'primary' (models.ini) or 'secondary' (modelg.ini)\n"
+            "- server: 'primary' (models.ini)\n"
             "- content: the full INI file content to write"
         ),
     )
@@ -68,8 +73,13 @@ def register_tools(mcp: FastMCP):
                 "error": "Content cannot be empty.",
             })
 
-        endpoint = "/api/models_ini" if server == "primary" else "/api/models_mini_ini"
-        config_file = "models.ini" if server == "primary" else "modelg.ini"
+        if server != "primary":
+            return json.dumps({
+                "status": "error",
+                "error": f"Invalid server '{server}'. Must be 'primary'.",
+            })
+        endpoint = "/api/models_ini"
+        config_file = "models.ini"
 
         # Basic validation: ensure each section has a model= line
         import re

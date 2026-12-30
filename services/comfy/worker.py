@@ -207,7 +207,7 @@ async def swap_vram_for_generation(force_generate: bool = False):
         if not unload_success:
             raise RuntimeError("Cannot free VRAM — unload request to llama.cpp failed.")
 
-    # Unload Strata if loaded (it shares GPU 0 Tesla P100)
+    # Unload Strata if loaded (it shares the RTX 3060)
     try:
         from services.chat_svc import _get_loaded_strata_model
         from services.model_svc import proxy_llm_strata_unload
