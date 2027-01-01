@@ -158,6 +158,23 @@ async def get_capacity_report(
             "message": "Hardware telemetry reports no RAM/VRAM values yet.",
         })
 
+    # A tela video job owns the RTX 3060 (~11 GB) while queued/running.
+    try:
+        from .queue_state import is_video_active
+
+        video_active = is_video_active()
+    except Exception:
+        video_active = False
+    if video_active:
+        blockers.append({
+            "code": "video_job_active",
+            "message": (
+                "A video generation job is queued or running and needs the full "
+                "RTX 3060 (~11 GB VRAM). Wait for the video queue to finish before "
+                "starting ComfyUI."
+            ),
+        })
+
     # The incident combo: Strata holds the GPU and ~20 GB of RAM.
     if "strata" in BLOCK_WHEN_LOADED and strata_model:
         blockers.append({
@@ -256,6 +273,7 @@ async def get_capacity_report(
             "strata": strata_model,
         },
         "comfyui_running": comfy_running,
+        "video_job_active": video_active,
         "allow_unload": allow_unload,
         "checked_at": datetime.datetime.now(
             datetime.timezone.utc

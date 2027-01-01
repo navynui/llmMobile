@@ -29,6 +29,7 @@ from utils.common import (
     MODEL_KREA,
     MODEL_BOOGU,
     MODEL_KREA_EDIT,
+    MODEL_TELA_VIDEO,
     IMAGE_GEN_OUTPUT,
     _deep_copy,
 )
@@ -244,6 +245,91 @@ async def _reload_llama_model(model: str):
         print(f"[VRAM Swap] CRITICAL: Failed to reload model: {model}")
 
 
+async def _stop_comfy_for_video():
+    """Free ComfyUI's models and stop its container so tela has the full GPU/RAM."""
+    try:
+        from services.docker_svc import is_comfyui_running
+        from .lifecycle import stop_comfy
+
+        if is_comfyui_running():
+            await _free_comfy_cache()
+            try:
+                await stop_comfy()
+            except Exception as e:
+                print(f"[Video] Failed to stop ComfyUI container: {e}")
+    except Exception as e:
+        print(f"[Video] ComfyUI cleanup before video failed: {e}")
+
+
+async def _run_video_item(item: dict, loop: asyncio.AbstractEventLoop):
+    """Render one tela video queue item, updating progress and cancellation."""
+    from services.video import service as video_service
+    from services.video.capacity import (
+        get_video_capacity_report,
+        _wait_for_fresh_telemetry,
+    )
+
+    await _stop_comfy_for_video()
+
+    # The LLM/Strata have just been unloaded and ComfyUI stopped by the worker
+    # (or may already be idle). Wait for the MQTT telemetry snapshot to catch up
+    # with the freed RAM/VRAM before the fail-closed capacity gate runs.
+    await _wait_for_fresh_telemetry()
+    last_report = None
+    for attempt in range(15):
+        report = await get_video_capacity_report(allow_unload=True)
+        last_report = report
+        if not report["blocked"]:
+            break
+        codes = {b.get("code") for b in report.get("blockers", [])}
+        waitable = {"insufficient_ram", "insufficient_vram", "telemetry_stale", "telemetry_missing"}
+        if codes and codes <= waitable and attempt < 14:
+            await asyncio.sleep(2)
+            continue
+        raise RuntimeError(report.get("reason") or "Insufficient resources for video generation.")
+    if last_report and last_report["blocked"]:
+        raise RuntimeError(last_report.get("reason") or "Insufficient resources for video generation.")
+
+    def on_progress(pct: float):
+        with _queue_lock:
+            if item.get("status") != "cancelled":
+                item["progress"] = max(0.0, min(1.0, float(pct)))
+        asyncio.run_coroutine_threadsafe(broadcast_queue(), loop)
+
+    def is_cancelled() -> bool:
+        with _queue_lock:
+            return item.get("status") == "cancelled"
+
+    result = await video_service.run_video_job(
+        item, on_progress=on_progress, is_cancelled=is_cancelled
+    )
+    with _queue_lock:
+        item["video_ids"] = [result["filename"]]
+        item["output_filename"] = result["filename"]
+    return result
+
+
+async def _free_tela_if_no_next_video():
+    """Release tela's VRAM unless another video job is waiting next.
+
+    Keeps tela's weights warm between back-to-back video jobs, but frees the
+    RTX 3060 before the queue ends/restores the LLM or an image job needs
+    ComfyUI again.
+    """
+    with _queue_lock:
+        next_item = next(
+            (qi for qi in get_gen_queue() if qi.get("status") == "queued"), None
+        )
+    if next_item and next_item.get("model") == MODEL_TELA_VIDEO:
+        return
+    try:
+        from services.video.client import free_vram
+
+        await free_vram()
+    except Exception as e:
+        print(f"[Video] tela /free failed: {e}")
+
+
 async def _post_queue_cleanup(loaded_model: str):
     """Keep ComfyUI warm during the cooldown, then free VRAM and restore the LLM.
 
@@ -282,27 +368,15 @@ async def queue_worker(send_push_fn=None):
     """
     global _cooldown_task
 
-    # Ensure ComfyUI is up and HTTP-ready before we unload the LLM model.
-    # If the container is off, this auto-starts it and waits for readiness.
-    try:
-        await ensure_comfy_ready()
-    except Exception as e:
-        print(f"[Queue Worker] ComfyUI unavailable: {e}")
-        with _queue_lock:
-            for qi in get_gen_queue():
-                if qi["status"] == "queued":
-                    qi["status"] = "error"
-                    qi["error"] = f"ComfyUI unavailable: {str(e)}"
-        await broadcast_queue()
-        set_queue_running(False)
-        return
-
     first_item = None
     with _queue_lock:
         for qi in get_gen_queue():
             if qi["status"] == "queued":
                 first_item = qi
                 break
+    if first_item is None:
+        set_queue_running(False)
+        return
 
     force_gen = first_item.get("force_generate", False) if first_item else False
 
@@ -331,28 +405,38 @@ async def queue_worker(send_push_fn=None):
                     item["started_at"] = datetime.datetime.utcnow().isoformat() + "Z"
                 await broadcast_queue()
 
+                model = item.get("model", MODEL_ZIMAGE)
+                is_video_item = model == MODEL_TELA_VIDEO
                 try:
-                    model = item.get("model", MODEL_ZIMAGE)
-                    if model == "both":
-                        sub_items = item.get("sub_items", [])
-                        for idx, sub in enumerate(sub_items):
-                            with _queue_lock:
-                                item["status"] = "running"
-                            await _run_subtask(item, sub, idx, len(sub_items), loop)
-                            if idx < len(sub_items) - 1:
-                                await _free_comfy_cache()
-                                with _queue_lock:
-                                    item["current_sub_index"] = idx + 1
-                                    item["progress"] = 0.0
-                                await broadcast_queue()
-                                await asyncio.sleep(15)
+                    if is_video_item:
+                        await _run_video_item(item, loop)
                     else:
-                        sub_item = {
-                            "workflow": model,
-                            "num_images": item.get("num_images", 1),
-                            "seed": item.get("seed"),
-                        }
-                        await _run_subtask(item, sub_item, 0, 1, loop)
+                        # Ensure ComfyUI is up and HTTP-ready before an image
+                        # job (video-only queues must not auto-start it).
+                        try:
+                            await ensure_comfy_ready()
+                        except Exception as e:
+                            raise RuntimeError(f"ComfyUI unavailable: {e}")
+                        if model == "both":
+                            sub_items = item.get("sub_items", [])
+                            for idx, sub in enumerate(sub_items):
+                                with _queue_lock:
+                                    item["status"] = "running"
+                                await _run_subtask(item, sub, idx, len(sub_items), loop)
+                                if idx < len(sub_items) - 1:
+                                    await _free_comfy_cache()
+                                    with _queue_lock:
+                                        item["current_sub_index"] = idx + 1
+                                        item["progress"] = 0.0
+                                    await broadcast_queue()
+                                    await asyncio.sleep(15)
+                        else:
+                            sub_item = {
+                                "workflow": model,
+                                "num_images": item.get("num_images", 1),
+                                "seed": item.get("seed"),
+                            }
+                            await _run_subtask(item, sub_item, 0, 1, loop)
 
                     with _queue_lock:
                         if item["status"] != "cancelled":
@@ -362,10 +446,17 @@ async def queue_worker(send_push_fn=None):
                                 datetime.datetime.utcnow().isoformat() + "Z"
                             )
                     if send_push_fn:
-                        send_push_fn(
-                            "Image Generation Complete",
-                            f"Generated {len(item.get('image_ids', []))} images for: {item['prompt'][:40]}...",
-                        )
+                        if is_video_item:
+                            vid = (item.get("video_ids") or ["video"])[0]
+                            send_push_fn(
+                                "Video Generation Complete",
+                                f"Rendered {vid} for: {item['prompt'][:40]}...",
+                            )
+                        else:
+                            send_push_fn(
+                                "Image Generation Complete",
+                                f"Generated {len(item.get('image_ids', []))} images for: {item['prompt'][:40]}...",
+                            )
                 except Exception as e:
                     is_cancelled = False
                     with _queue_lock:
@@ -378,10 +469,13 @@ async def queue_worker(send_push_fn=None):
                             item["status"] = "error"
                             item["error"] = error_msg
                         if send_push_fn:
+                            title = "Video Generation Failed" if is_video_item else "Image Generation Failed"
                             send_push_fn(
-                                "Image Generation Failed",
+                                title,
                                 f"Error: {error_msg} for: {item['prompt'][:40]}...",
                             )
+                if is_video_item:
+                    await _free_tela_if_no_next_video()
                 await broadcast_queue()
                 touch_activity()
 

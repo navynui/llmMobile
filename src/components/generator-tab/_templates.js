@@ -1,5 +1,5 @@
 import { html } from 'lit';
-import { RESOLUTIONS } from './_logic.js';
+import { RESOLUTIONS, VIDEO_RESOLUTIONS, computeVideoFrames, VIDEO_FPS } from './_logic.js';
 
 const WORKFLOWS = [
   { id: 'zimage', label: '⚡ Z-Image Turbo' },
@@ -45,6 +45,92 @@ export function renderEditForm(ctx) {
       <div class="edit-submit-row">
         <button class="generate-btn" @click="${ctx._submitEdit}" ?disabled="${ctx.editSubmitting || !ctx.editPrompt.trim() || !ctx.imageA}">
           ${ctx.editSubmitting ? 'Submitting…' : ctx.imageB ? '🔄 Transfer Subject' : '✏️ Edit Image'}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+export function renderVideoForm(ctx) {
+  const duration = Math.max(1, Math.min(10, Number(ctx.videoDuration) || 5));
+  const frames = computeVideoFrames(duration);
+  const statusLabel = {
+    ready: 'Ready',
+    unreachable: 'Unreachable',
+    error: 'Error',
+    unknown: 'Checking…',
+  }[ctx.videoStatus] || ctx.videoStatus;
+  const dotClass = ctx.videoStatus === 'ready' ? 'ready' : (ctx.videoStatus === 'unreachable' || ctx.videoStatus === 'error') ? 'error' : 'off';
+  return html`
+    <div class="card video-section">
+      <h2>🎬 Video Generator</h2>
+      <p style="font-size:0.8rem; color:var(--text-muted); margin:-10px 0 14px 0;">
+        tela video on the host — unloads the LLM and stops ComfyUI before rendering (${VIDEO_FPS} fps, max 10 s).
+      </p>
+      <div class="comfy-status-row">
+        <div class="comfy-status-info">
+          <span class="comfy-dot ${dotClass}"></span>
+          <span class="comfy-status-text">tela: <strong>${statusLabel}</strong></span>
+          ${ctx.videoStatus === 'ready' && ctx.videoDetail?.version ? html`<span class="comfy-hint">v${ctx.videoDetail.version}</span>` : ''}
+          ${ctx.videoStatus === 'unreachable' ? html`<span class="comfy-hint">run \`tela serve\` on the host</span>` : ''}
+        </div>
+        <button class="clear-btn comfy-toggle-btn" @click="${ctx._refreshVideoStatus}">Refresh</button>
+      </div>
+      <div class="row">
+        <div>
+          <label>Resolution</label>
+          <select .value="${ctx.videoResolution}" @change="${e => { ctx.videoResolution = e.target.value; ctx._saveVideoPrefs(); ctx.requestUpdate(); }}">
+            ${VIDEO_RESOLUTIONS.map(r => html`<option value="${r}" ?selected="${r === ctx.videoResolution}">${r}</option>`)}
+          </select>
+        </div>
+        <div>
+          <label>Duration (seconds)</label>
+          <input class="number-input" type="number" min="1" max="10" step="0.5"
+            .value="${String(ctx.videoDuration)}"
+            @input="${e => {
+              const v = parseFloat(e.target.value);
+              ctx.videoDuration = isNaN(v) ? 5 : Math.max(1, Math.min(10, v));
+              ctx._saveVideoPrefs();
+              ctx.requestUpdate();
+            }}" />
+          <div class="video-meta">${frames} frames @ ${VIDEO_FPS} fps · max 10 s</div>
+        </div>
+      </div>
+      <div class="steps-slider-row">
+        <label style="margin-bottom:0; white-space:nowrap;">Steps:</label>
+        <input type="range" min="1" max="20" step="1" .value="${ctx.videoSteps}" @input="${e => { ctx.videoSteps = parseInt(e.target.value, 10); ctx._saveVideoPrefs(); ctx.requestUpdate(); }}" />
+        <span class="steps-value">${ctx.videoSteps}</span>
+      </div>
+      <div style="margin-top:12px; display:flex; align-items:center; gap:8px;">
+        <input type="checkbox" id="videoAudio" .checked="${ctx.videoAudio}" @change="${e => { ctx.videoAudio = e.target.checked; ctx._saveVideoPrefs(); }}" style="width:auto; cursor:pointer;" />
+        <label for="videoAudio" style="margin-bottom:0; cursor:pointer; font-size:0.85rem; user-select:none;">Generate audio / voice</label>
+      </div>
+      <div class="file-input-row">
+        <div class="file-input-wrapper">
+          <label>First frame (optional)</label>
+          <input type="file" accept="image/*" data-video-first-frame @change="${e => {
+            ctx.videoFirstFrame = e.target.files?.[0] || null;
+            ctx.requestUpdate();
+          }}" />
+          <div class="file-label">${ctx.videoFirstFrame ? ctx.videoFirstFrame.name : 'No file selected — text-to-video'}</div>
+        </div>
+      </div>
+      ${ctx.videoFirstFrame ? html`
+        <button class="clear-btn" style="margin-top:8px;" @click="${() => {
+          ctx.videoFirstFrame = null;
+          const inp = ctx.renderRoot?.querySelector('input[data-video-first-frame]');
+          if (inp) inp.value = '';
+          ctx.requestUpdate();
+        }}">Remove first frame</button>
+      ` : ''}
+      <div style="margin-top:14px;">
+        <label>Prompt</label>
+        <textarea .value="${ctx.videoPrompt}" @input="${e => { ctx.videoPrompt = e.target.value; }}" placeholder="Describe the video, including dialogue / voice cues…"></textarea>
+      </div>
+      ${ctx.videoErrorMsg ? html`<p class="error-msg">${ctx.videoErrorMsg}</p>` : ''}
+      <div class="edit-submit-row">
+        <button class="generate-btn" @click="${ctx._submitVideo}" ?disabled="${ctx.videoSubmitting || !ctx.videoPrompt.trim()}">
+          ${ctx.videoSubmitting ? 'Submitting…' : '🎬 Generate Video'}
         </button>
       </div>
     </div>
@@ -158,7 +244,20 @@ export function renderQueue(ctx, combinedQueue, hasDone) {
                 <div class="progress-fill" style="width:${Math.round((item.progress||0)*100)}%"></div>
               </div>
             ` : ''}
-            ${item.status === 'completed' && item.image_ids?.length ? html`
+            ${item.status === 'completed' && item.model === 'tela-video' && item.video_ids?.length ? html`
+              <div class="video-row">
+                ${item.video_ids.map((fname, i) => html`
+                  <div class="video-item">
+                    <video class="video-thumb" src="/images/${fname}" controls muted playsinline preload="metadata"></video>
+                    <div class="video-item-footer">
+                      <span class="video-name">${fname}</span>
+                      <button class="clear-btn" @click="${() => ctx._openLightbox(item.video_ids.map(f => `/images/${f}`), i)}">⛶ Open</button>
+                    </div>
+                  </div>
+                `)}
+              </div>
+            ` : ''}
+            ${item.status === 'completed' && item.model !== 'tela-video' && item.image_ids?.length ? html`
               <div class="thumb-row">
                 ${item.image_ids.map((fname, i) => html`
                   <img class="thumb" src="/images/${fname}" alt="${fname}" @click="${() => ctx._openLightbox(item.image_ids.map(f => `/images/${f}`), i)}" @contextmenu="${e => { e.preventDefault(); ctx._openThumbnailMenu(item, i); }}" loading="lazy" />
@@ -182,10 +281,14 @@ export function renderQueue(ctx, combinedQueue, hasDone) {
 
 export function renderLightbox(ctx) {
   if (!ctx._lightbox) return '';
+  const src = ctx._lightbox.images[ctx._lightbox.index];
+  const isVideo = /\.(mp4|webm)(\?|$)/i.test(src || '');
   return html`
     <div class="lightbox" @click="${e => e.target === e.currentTarget && ctx._closeLightbox()}">
       <button class="lightbox-close" @click="${ctx._closeLightbox}">✕</button>
-      <img src="${ctx._lightbox.images[ctx._lightbox.index]}" alt="Generated image" />
+      ${isVideo
+        ? html`<video src="${src}" controls autoplay playsinline></video>`
+        : html`<img src="${src}" alt="Generated image" />`}
       ${ctx._lightbox.images.length > 1 ? html`
         <div class="lightbox-nav">
           <button @click="${() => ctx._lightboxNav(-1)}">◀ Prev</button>

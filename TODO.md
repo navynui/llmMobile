@@ -1,3 +1,85 @@
+# Video Generator (tela) — Implementation Plan
+
+> Status: **✅ Implemented (2027-01-01).** Video Generator card lives below Image Edit in the Generator tab and is backed by the host's `tela serve` HTTP API. Run `tela serve --models ~/.tela/models --vram-budget 11gb --listen 0.0.0.0:8765 --start-free` on the host (`127.0.0.1` is not reachable via `host.docker.internal`); `llm-mobile` calls it via `TELA_URL` (default `http://host.docker.internal:8765`, optional `TELA_API_KEY` / `TELA_API_KEY_FILE`).
+
+## Target UX (delivered)
+
+Generator tab order:
+- [x] 🎨 Image Generator (`renderForm`)
+- [x] 🖌️ Image Edit (`renderEditForm`)
+- [x] 🎬 **Video Generator** (`renderVideoForm`)
+- [x] Generation Queue (shared with image jobs, shows video previews + lightbox for video jobs)
+
+Video form fields (delivered):
+- [x] **Prompt** textarea (dialogue/voice cues supported).
+- [x] **Resolution** dropdown: `736x1280`, `1280x736`, `1024x1024`, `480x832`, `832x480`, `512x512`.
+- [x] **Duration (seconds)**: default **5 s**, clamped 1–10 s; backend computes `frames = round(duration * 24)`.
+- [x] **Steps**: default **8**, clamped 1–50.
+- [x] **Audio** checkbox (default ON → `audio=generate`; OFF → `audio=none`).
+- [x] **First frame (optional)**: image upload sent as `input_reference` data URI; **omitted entirely** when absent.
+- [x] **Generate Video** button with submitting/error states.
+- [x] Fixed defaults baked into the backend: host `tela serve`, `--vram-budget 11gb` (host side), output MP4 into `IMAGE_GEN_OUTPUT` as `video-0001.mp4` … `video-9999.mp4` (wrap to next free slot after 9999).
+
+## Phase 0 — Integration contract ✅
+
+- [x] **Transport:** host `tela serve` HTTP API via `host.docker.internal:8765` (`services/video/client.py`), optional Bearer/X-API-Key auth.
+- [x] Contract verified: `GET /health`, `POST /v1/videos` (JSON only; **no `fps` field** — tela rejects it), poll `GET /v1/videos/{id}`, download `GET /v1/videos/{id}/content`, delete `DELETE /v1/videos/{id}`, release VRAM `POST /free`.
+- [x] Resolution whitelist, 24 fps, 1–10 s duration, audio toggle, optional first frame, first-frame copy persisted with sidecar.
+
+## Phase 1 — Backend video service + queue integration ✅
+
+- [x] `services/video/client.py` — `tela serve` HTTP adapter (health/submit/poll/list/delete/download/free, error parsing).
+- [x] `services/video/service.py` — validation, frames calc, atomic output naming/sidecar, first-frame upload + copy, progress polling, cancellation, `.part` cleanup.
+- [x] Output naming `video-0001.mp4` … `video-9999.mp4` with wrap-around after 9999, sidecar `video-NNNN.json`, atomic `.part` → rename.
+- [x] Shared `IMAGE_GEN_OUTPUT`; uploads under `IMAGE_GEN_OUTPUT/.video_uploads/`.
+- [x] Queue item uses `model: "tela-video"`, reuses `_queue_lock`/persistence/SSE/cancel/clear.
+- [x] Worker dispatches video jobs serially with image jobs; video-only queues don't start ComfyUI; progress updates, cancellation, push notifications, `POST /free` before next non-video job/queue end.
+- [x] Pre-flight resource gate: `services/video/capacity.py` fail-closed MQTT RAM/VRAM gate (11 GB VRAM + RAM reserve) + tela `/health`; unloads llama/Strata and frees/stops ComfyUI before rendering; existing LLM cooldown/reload behavior preserved.
+- [x] Guards: `is_video_active()` blocks llama/Strata load/chat/benchmark paths and ComfyUI capacity/start during active video jobs (HTTP 409 / `video_job_active` blocker).
+
+## Phase 2 — Backend API ✅
+
+- [x] `POST /api/generate/video` (multipart: `prompt`, `resolution`, `duration_seconds`, `steps`, `audio`, optional `first_frame`) with validation/clamps and 503 pre-flight refusal.
+- [x] Uploaded first frame stored under `IMAGE_GEN_OUTPUT/.video_uploads/`; removed on failed submit.
+- [x] `POST /api/generate/video/{queue_id}/rerun` re-queues video items from stored metadata + first frame.
+- [x] `GET /api/video/status` (tela reachability/readiness + video defaults/resolutions).
+- [x] `GET /api/video/capacity` (structured pre-flight report).
+- [x] Routes registered in `app/main.py`; constants/helpers in `utils/common.py` (`MODEL_TELA_VIDEO`, `get_tela_url`, `get_tela_api_key`, `get_tela_headers`).
+
+## Phase 3 — Frontend Video Generator UI ✅
+
+- [x] `src/components/generator-tab/_templates.js`: `renderVideoForm(ctx)` card rendered below `renderEditForm` and before `renderQueue`; prompt, resolution, duration + live frames hint, steps slider, audio checkbox, first-frame file input, status chip, errors, submit button.
+- [x] `src/components/generator-tab.js`: reactive video props, `localStorage` prefs (`vid_resolution`, `vid_duration`, `vid_steps`, `vid_audio`), `_submitVideo()`, status polling.
+- [x] `src/components/generator-tab/_logic.js`: `VIDEO_RESOLUTIONS`, `VIDEO_FPS = 24`, `computeVideoFrames`, `submitVideoTask` (multipart, offline error), video rerun branch, `refreshVideoStatus`.
+- [x] Queue rendering: video `<video>` preview, video lightbox support, `_workflowLabel`/`_subText` for `tela-video`.
+- [x] Styles for video form/preview/lightbox; `public/sw.js` `CACHE_NAME` bumped (`llm-mobile-v44`) and video/range requests bypass cache; `npm run build` passes.
+
+## Phase 4 — Gallery & output playback ✅
+
+- [x] `services/gallery_svc.py`: `.mp4` included in browse (`media_type: "video"`, `is_video: true`, sidecar metadata resolution/duration/frames/fps/steps/audio/first_frame) and orphan-sidecar cleanup.
+- [x] Gallery grid/video badge, lightbox `<video controls>`, metadata inspector, image-only regenerate hidden for videos, delete label adapted.
+- [x] Verified `/images` StaticFiles serves MP4 range requests; service worker bypasses video/Range requests.
+
+## Phase 5 — Tests, docs & deployment ✅
+
+- [x] Backend tests (`tests/test_video.py`): validation/resolutions/frames, naming + 9999 wrap, first-frame upload/copy/cleanup, mocked tela adapter success/failure/cancel/progress, client payload contract (no `fps`), capacity gate, guards, queue submit/rerun/cancel, gallery video browse. Full suite: **133 passed**.
+- [x] Manual QA plan documented; live adapter contract verified against `tela serve` v0.6.3.
+- [x] Docs updated: `AGENTS.md` Video Generator section + modularization note; `README.md` feature, layout, API table, env.
+- [x] `/home/nui/llmaCPP/docker-compose.yml` adds `TELA_URL` (deployed as `http://host.docker.internal:8787`; code default is `:8765`, optional API key env/file). Host user unit `~/.config/systemd/user/tela-serve.service` runs `tela serve --listen 0.0.0.0:8787 --start-free --idle-unload-seconds 900` (ufw allows 8787, not 8765).
+- [x] Rebuild/deploy `llm-mobile` executed (`docker compose build llm-mobile && docker compose up -d --no-deps llm-mobile`); container verified reachable to host tela and bundle hash `index-DC_9tWJs.js` matches `CACHE_NAME` v44 bump.
+
+## Resolved Decisions
+
+- [x] **tela transport:** host `tela serve` HTTP API via `host.docker.internal:8765`; no GPU/tela in container; optional API key supported.
+- [x] **Smaller resolution presets:** `736x1280`, `1280x736`, `1024x1024`, `480x832`, `832x480`, `512x512`.
+- [x] **FPS / duration:** 24 fps, `frames = round(seconds × 24)`, 1–10 s (default 5 s → 120 frames).
+- [x] **Audio:** checkbox defaults ON (`generate`), OFF = `none`; steps user-editable default 8; `--vram-budget 11gb` host-side.
+- [x] **First frame:** optional, `input_reference` data URI, omitted when absent, no aspect/resolution constraint; copied into output folder for reproducibility.
+- [x] **Queue/output naming:** shared Generation Queue, serialized with image jobs, `video-0001.mp4` … `video-9999.mp4` (start at 0001, increment, wrap after 9999), outputs in `IMAGE_GEN_OUTPUT`.
+- [x] **ComfyUI/LLM behavior:** unload llama/Strata + free/stop ComfyUI before rendering; block conflicting loads/ComfyUI starts while video active; free tela VRAM and follow existing cooldown/reload afterward.
+
+---
+
 # TODO: Chat Tab RAG & OpenUI Bar/Chart Fixes + Modernization Plan
 
 > Last audited: 2026-12-25. Planning only — **no implementation started yet**.

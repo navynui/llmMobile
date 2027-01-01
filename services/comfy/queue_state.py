@@ -71,6 +71,18 @@ def is_generation_active() -> bool:
         )
 
 
+def is_video_active() -> bool:
+    """True when a tela video job is queued or running in the generation queue."""
+    from utils.common import MODEL_TELA_VIDEO
+
+    with _queue_lock:
+        return any(
+            item.get("model") == MODEL_TELA_VIDEO
+            and item.get("status") in ("queued", "running")
+            for item in _gen_queue
+        )
+
+
 def get_queue_sse_subscribers():
     return _queue_sse_subscribers
 

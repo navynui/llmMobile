@@ -1,8 +1,8 @@
 import { LitElement, html } from 'lit';
 import { opQueue } from '../utils/op-queue.js';
 import { generatorStyles } from './generator-tab/_styles.js';
-import { submitTask, cancelItem, clearDone, regenerateSingleImage, rerunItem, submitEditTask, refreshComfyStatus, toggleComfy } from './generator-tab/_logic.js';
-import { renderForm, renderEditForm, renderQueue, renderLightbox, renderActionSheet } from './generator-tab/_templates.js';
+import { submitTask, cancelItem, clearDone, regenerateSingleImage, rerunItem, submitEditTask, submitVideoTask, refreshComfyStatus, toggleComfy, refreshVideoStatus, VIDEO_RESOLUTIONS } from './generator-tab/_logic.js';
+import { renderForm, renderEditForm, renderVideoForm, renderQueue, renderLightbox, renderActionSheet } from './generator-tab/_templates.js';
 
 export class GeneratorTab extends LitElement {
   static properties = {
@@ -25,6 +25,16 @@ export class GeneratorTab extends LitElement {
     comfyStatus: { type: String },
     comfyBusy: { type: Boolean },
     comfyDetail: { type: Object },
+    videoPrompt: { type: String },
+    videoResolution: { type: String },
+    videoDuration: { type: Number },
+    videoSteps: { type: Number },
+    videoAudio: { type: Boolean },
+    videoFirstFrame: { type: Object },
+    videoSubmitting: { type: Boolean },
+    videoErrorMsg: { type: String },
+    videoStatus: { type: String },
+    videoDetail: { type: Object },
   };
 
   static styles = generatorStyles;
@@ -54,6 +64,21 @@ export class GeneratorTab extends LitElement {
     this.comfyBusy = false;
     this.comfyDetail = null;
     this._comfyTimer = null;
+
+    const savedDuration = parseFloat(localStorage.getItem('vid_duration') || '5');
+    this.videoPrompt = '';
+    const savedRes = localStorage.getItem('vid_resolution') || '736x1280';
+    this.videoResolution = VIDEO_RESOLUTIONS.includes(savedRes) ? savedRes : '736x1280';
+    this.videoDuration = isNaN(savedDuration) ? 5 : Math.max(1, Math.min(10, savedDuration));
+    const savedSteps = parseInt(localStorage.getItem('vid_steps') || '8', 10);
+    this.videoSteps = isNaN(savedSteps) ? 8 : Math.max(1, Math.min(50, savedSteps));
+    this.videoAudio = localStorage.getItem('vid_audio') !== '0';
+    this.videoFirstFrame = null;
+    this.videoSubmitting = false;
+    this.videoErrorMsg = '';
+    this.videoStatus = 'unknown';
+    this.videoDetail = null;
+    this._videoTimer = null;
   }
 
   connectedCallback() {
@@ -63,6 +88,7 @@ export class GeneratorTab extends LitElement {
     this._onQueueUpdate = () => this.requestUpdate();
     window.addEventListener('queue-update', this._onQueueUpdate);
     this._startComfyPolling();
+    this._startVideoPolling();
   }
 
   disconnectedCallback() {
@@ -70,6 +96,27 @@ export class GeneratorTab extends LitElement {
     window.removeEventListener('op-queue-changed', this._onOpQueueChanged);
     window.removeEventListener('queue-update', this._onQueueUpdate);
     this._stopComfyPolling();
+    this._stopVideoPolling();
+  }
+
+  _startVideoPolling() {
+    this._stopVideoPolling();
+    refreshVideoStatus(this);
+    this._videoTimer = setInterval(() => refreshVideoStatus(this), 8000);
+  }
+
+  _stopVideoPolling() {
+    if (this._videoTimer) {
+      clearInterval(this._videoTimer);
+      this._videoTimer = null;
+    }
+  }
+
+  _saveVideoPrefs() {
+    localStorage.setItem('vid_resolution', this.videoResolution);
+    localStorage.setItem('vid_duration', String(this.videoDuration));
+    localStorage.setItem('vid_steps', String(this.videoSteps));
+    localStorage.setItem('vid_audio', this.videoAudio ? '1' : '0');
   }
 
   _startComfyPolling() {
@@ -110,6 +157,8 @@ export class GeneratorTab extends LitElement {
 
   async _submit() { await submitTask(this); }
   async _submitEdit() { await submitEditTask(this); }
+  async _submitVideo() { await submitVideoTask(this); }
+  async _refreshVideoStatus() { await refreshVideoStatus(this); }
   async _cancelItem(id) { await cancelItem(id); }
   async _clearDone() { await clearDone(); }
   async _regenerateSingleImage(item, index) { await regenerateSingleImage(this, item, index); }
@@ -163,12 +212,28 @@ export class GeneratorTab extends LitElement {
       'krea2': 'Krea2',
       'boogu-turbo': 'Boogu',
       'boogu': 'Boogu',
+      'tela-video': '🎬 Video',
     };
     return labels[wf] || wf;
   }
 
   _subText(item) {
     if (item.isOffline) return 'Queued offline · Awaiting connection';
+    if (item.model === 'tela-video') {
+      const res = item.resolution || '';
+      const dur = Number(item.duration_seconds || (item.frames ? item.frames / 24 : 5));
+      const durLabel = `${Number.isInteger(dur) ? dur : dur.toFixed(1)}s`;
+      const frames = item.frames || Math.round(dur * 24);
+      if (item.status === 'running') {
+        return `Video · ${res} · ${durLabel} · ${Math.round((item.progress || 0) * 100)}%`;
+      }
+      if (item.status === 'completed') {
+        return `Video · ${res} · ${durLabel} · ${frames}f · ${item.audio ? 'audio' : 'no audio'}`;
+      }
+      if (item.status === 'error') return `Video error: ${item.error || 'Unknown error'}`;
+      if (item.status === 'cancelled') return `Video · ${res} · cancelled`;
+      return `Video · ${res} · ${durLabel} · ${frames}f · ${item.steps || 8} steps`;
+    }
     if (item.model === 'krea2-edit') return `Edit · ${item.edit_steps || 8} steps`;
     if (item.model === 'both' || (item.sub_items && item.sub_items.length > 1)) {
       const subItems = item.sub_items || [];
@@ -219,6 +284,7 @@ export class GeneratorTab extends LitElement {
     return html`
       ${renderForm(this, buttonLabel)}
       ${renderEditForm(this)}
+      ${renderVideoForm(this)}
       ${renderQueue(this, combinedQueue, hasDone)}
       ${renderLightbox(this)}
       ${renderActionSheet(this)}

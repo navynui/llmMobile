@@ -98,6 +98,19 @@ def _detail(action: str) -> str:
     if comfy_generation_active():
         running, queued = _queue_counts()
         progress = f" ({running} running, {queued} queued)" if running or queued else ""
+        try:
+            from services.comfy.queue_state import is_video_active
+
+            video_active = is_video_active()
+        except Exception:
+            video_active = False
+        if video_active:
+            return (
+                f"Cannot {action} Strata: a video generation job is active{progress}. "
+                "Strata needs ~20 GB of RAM and the RTX 3060, which "
+                "would collide with the running tela video job. Wait for the queue to "
+                "finish, then retry."
+            )
         return (
             f"Cannot {action} Strata: ComfyUI is generating{progress}. "
             "Strata needs ~20 GB of RAM and the RTX 3060, which "

@@ -128,6 +128,20 @@ export const galleryStyles = css`
     }
     .grid-cell:hover .grid-img { transform: scale(1.03); }
 
+    .video-badge {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      background: rgba(0, 0, 0, 0.72);
+      color: #fff;
+      font-size: 0.65rem;
+      font-weight: 700;
+      padding: 3px 7px;
+      border-radius: var(--radius-sm);
+      z-index: 2;
+      pointer-events: none;
+    }
+
     .group-badge {
       position: absolute;
       bottom: 8px;
@@ -253,11 +267,12 @@ export const galleryStyles = css`
       box-sizing: border-box;
       padding: 0 10px;
     }
-    .carousel-slide img {
+    .carousel-slide img, .carousel-slide video {
       max-width: 100%;
       max-height: 100%;
       object-fit: contain;
       border-radius: var(--radius-md);
+      background: #000;
     }
 
     .lb-close {

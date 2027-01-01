@@ -35,3 +35,6 @@ __pycache__
 
 # Generated ComfyUI before/after perf runs (local data, not source)
 benchmark_results/
+
+# Local dev image/video output dir (real output lives in /comfyui-output volume)
+comfyui-output/

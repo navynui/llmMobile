@@ -36,20 +36,30 @@ def browse_gallery(path: str = "", page: int = 1, limit: int = 24):
         rel  = os.path.relpath(full, IMAGE_GEN_OUTPUT)
         if os.path.isdir(full):
             folders.append({"name": name, "relative_path": rel})
-        elif name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+        elif name.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".mp4")):
             mtime    = os.path.getmtime(full)
             url_path = "/".join(urllib.parse.quote(p) for p in rel.split(os.sep))
             sidecar  = _read_sidecar(full)
+            is_video = name.lower().endswith(".mp4")
             images.append({
-                "filename":      name,
-                "relative_path": rel,
-                "url":           f"/images/{url_path}",
-                "mtime":         mtime,
-                "prompt":        sidecar.get("prompt"),
-                "seed":          sidecar.get("seed"),
-                "model":         sidecar.get("model"),
-                "timestamp":     sidecar.get("timestamp"),
-                "generation_id": sidecar.get("generation_id"),
+                "filename":         name,
+                "relative_path":    rel,
+                "url":              f"/images/{url_path}",
+                "mtime":            mtime,
+                "media_type":       "video" if is_video else "image",
+                "is_video":         is_video,
+                "prompt":           sidecar.get("prompt"),
+                "seed":             sidecar.get("seed"),
+                "model":            sidecar.get("model"),
+                "resolution":       sidecar.get("resolution"),
+                "duration_seconds": sidecar.get("duration_seconds", sidecar.get("duration")),
+                "frames":           sidecar.get("frames"),
+                "fps":              sidecar.get("fps"),
+                "steps":            sidecar.get("steps"),
+                "audio":            sidecar.get("audio"),
+                "first_frame":      sidecar.get("first_frame"),
+                "timestamp":        sidecar.get("timestamp"),
+                "generation_id":    sidecar.get("generation_id"),
             })
 
     folders.sort(key=lambda x: x["name"].lower())
@@ -59,7 +69,7 @@ def browse_gallery(path: str = "", page: int = 1, limit: int = 24):
     for name in os.listdir(target_dir):
         if name.endswith(".json"):
             img_base = os.path.join(target_dir, os.path.splitext(name)[0])
-            has_image = any(os.path.exists(img_base + ext) for ext in [".png", ".jpg", ".jpeg", ".webp"])
+            has_image = any(os.path.exists(img_base + ext) for ext in [".png", ".jpg", ".jpeg", ".webp", ".mp4"])
             if not has_image:
                 try:
                     os.remove(os.path.join(target_dir, name))

@@ -5,6 +5,38 @@ export const RESOLUTIONS = [
   '1024x1024', '1536x864', '864x1536',
 ];
 
+export const VIDEO_RESOLUTIONS = [
+  '736x1280', '1280x736', '1024x1024',
+  '480x832', '832x480', '512x512',
+];
+export const VIDEO_FPS = 24;
+export const VIDEO_MIN_DURATION = 1;
+export const VIDEO_MAX_DURATION = 10;
+
+export function computeVideoFrames(duration) {
+  const d = Math.max(VIDEO_MIN_DURATION, Math.min(VIDEO_MAX_DURATION, Number(duration) || 5));
+  return Math.max(1, Math.round(d * VIDEO_FPS));
+}
+
+export async function refreshVideoStatus(ctx) {
+  try {
+    const res = await fetch('/api/video/status');
+    if (!res.ok) {
+      ctx.videoStatus = 'error';
+      return;
+    }
+    const data = await res.json();
+    ctx.videoDetail = data;
+    if (!data.reachable) ctx.videoStatus = 'unreachable';
+    else if (data.ready === false) ctx.videoStatus = data.status || 'error';
+    else ctx.videoStatus = 'ready';
+    ctx.requestUpdate();
+  } catch (e) {
+    ctx.videoStatus = 'unreachable';
+    ctx.requestUpdate();
+  }
+}
+
 export async function refreshComfyStatus(ctx) {
   try {
     const res = await fetch('/api/comfyui/status');
@@ -152,6 +184,20 @@ export async function regenerateSingleImage(ctx, item, index) {
 
 export async function rerunItem(ctx, item) {
   ctx.errorMsg = '';
+  if (item.model === 'tela-video') {
+    ctx.videoErrorMsg = '';
+    try {
+      const res = await fetch(`/api/generate/video/${item.id}/rerun`, { method: 'POST' });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || 'Unknown error');
+      }
+    } catch (e) {
+      ctx.videoErrorMsg = e.message;
+      ctx.requestUpdate();
+    }
+    return;
+  }
   const wfs = item.selected_workflows || [item.model || 'zimage'];
   try {
     const res = await fetch('/api/generate/queue', {
@@ -173,6 +219,67 @@ export async function rerunItem(ctx, item) {
     }
   } catch (e) {
     ctx.errorMsg = e.message;
+  }
+}
+
+export async function submitVideoTask(ctx) {
+  if (!ctx.videoPrompt.trim()) {
+    ctx.videoErrorMsg = 'Please enter a video prompt.';
+    ctx.requestUpdate();
+    return;
+  }
+  if (!VIDEO_RESOLUTIONS.includes(ctx.videoResolution)) {
+    ctx.videoErrorMsg = 'Please choose a supported resolution.';
+    ctx.requestUpdate();
+    return;
+  }
+  const durationRaw = Number(ctx.videoDuration) || 5;
+  const duration = Math.max(VIDEO_MIN_DURATION, Math.min(VIDEO_MAX_DURATION, durationRaw));
+  const stepsRaw = parseInt(ctx.videoSteps, 10) || 8;
+  const steps = Math.max(1, Math.min(50, stepsRaw));
+
+  ctx.videoErrorMsg = '';
+  if (!navigator.onLine) {
+    ctx.videoErrorMsg = 'Video generation requires an online connection (uploads a first-frame image when selected).';
+    ctx.requestUpdate();
+    return;
+  }
+  ctx.videoSubmitting = true;
+  if (typeof ctx._saveVideoPrefs === 'function') ctx._saveVideoPrefs();
+  ctx.requestUpdate();
+
+  const fd = new FormData();
+  fd.append('prompt', ctx.videoPrompt.trim());
+  fd.append('resolution', ctx.videoResolution);
+  fd.append('duration_seconds', String(duration));
+  fd.append('steps', String(steps));
+  fd.append('audio', ctx.videoAudio ? 'true' : 'false');
+  if (ctx.videoFirstFrame) {
+    fd.append('first_frame', ctx.videoFirstFrame);
+  }
+
+  try {
+    const res = await fetch('/api/generate/video', {
+      method: 'POST',
+      body: fd,
+    });
+    if (!res.ok) {
+      let detail = 'Unknown error';
+      try {
+        const err = await res.json();
+        detail = err.detail || detail;
+      } catch {}
+      throw new Error(detail);
+    }
+    ctx.videoPrompt = '';
+    ctx.videoFirstFrame = null;
+    const input = ctx.renderRoot?.querySelector('input[data-video-first-frame]');
+    if (input) input.value = '';
+  } catch (e) {
+    ctx.videoErrorMsg = e.message;
+  } finally {
+    ctx.videoSubmitting = false;
+    ctx.requestUpdate();
   }
 }
 

@@ -50,6 +50,12 @@ graph TD
 * **Strata Load Guard (reverse direction):** While ComfyUI is generating — or merely up inside its 10-minute idle window — chat, load, and start requests for Strata return **HTTP 409** instead of pulling its ~20 GB PLE + ~14 GB VRAM into a busy host. An already-loaded Strata model can still answer chat turns. See `services/strata_guard.py`.
 * **Interactive Local Gallery:** Premium responsive layout with full-screen viewer (mobile lightbox), zoom capabilities, and generation metadata inspector.
 
+### 3b. 🎬 Video Generator (tela)
+* **Host Video Service:** Calls the host's `tela serve` HTTP API (`TELA_URL`, default `http://host.docker.internal:8765`; optional `TELA_API_KEY` / `TELA_API_KEY_FILE`). The `llm-mobile` container has no GPU and no `tela` binary — run `tela serve --models ~/.tela/models --vram-budget 11gb --listen 0.0.0.0:8765 --start-free` on the host (binding `127.0.0.1` would not be reachable from the container via `host.docker.internal`; if the host firewall blocks 8765, pick an allowed port and set `TELA_URL` to it). On this host, `~/.config/systemd/user/tela-serve.service` runs `tela serve` on **8787** (ufw allows 8787, not 8765) and `/home/nui/llmaCPP/docker-compose.yml` sets `TELA_URL=http://host.docker.internal:8787`.
+* **Form & Output:** Prompt, 6 resolutions (`736x1280`, `1280x736`, `1024x1024`, `480x832`, `832x480`, `512x512`), duration 1–10 s at **24 fps** (`frames = round(seconds × 24)`, default 5 s → 120 frames), steps (default 8), audio toggle (default ON → `audio=generate`, OFF → `audio=none`), and an optional first-frame image (`input_reference` data URI; omitted entirely when absent). Outputs are saved as `video-0001.mp4` … `video-9999.mp4` (wrap-around after 9999) with a JSON sidecar and a copy of the first frame (`video-NNNN-input.<ext>`) in `IMAGE_GEN_OUTPUT`.
+* **Shared Queue & VRAM Swap:** Video jobs use the shared Generation Queue (`model: "tela-video"`) and run serially with image jobs. Before rendering, llama-server/Strata are unloaded and ComfyUI is freed/stopped so tela gets the RTX 3060; `POST /free` releases tela VRAM before the next image job or after the queue. A fail-closed MQTT capacity gate (`VIDEO_REQUIRED_VRAM_GB=11`, RAM job+reserve) refuses submission with HTTP 503 when the host cannot hold the job.
+* **Guards:** While a video job is queued/running, llama-server/Strata lazy loads and benchmark starts return **HTTP 409**, and ComfyUI's capacity gate refuses to start ComfyUI. Video jobs can be cancelled, rerun, and are playable in the Generator queue and the Gallery (MP4 served from `/images` with range requests).
+
 ### 4. 📊 Automated AI-as-a-Judge Benchmarking & Multi-Run Aggregation
 The system features an automated, background-scheduled 5-round evaluation suite with multi-run statistical post-processing:
 * **Knowledge QA:** Audits factual correctness regarding Bangkok's full name, Thai script, and translations.
@@ -120,7 +126,9 @@ llmMobile/
 │   │   └── aggregation.py        # Multi-run statistical aggregation & auto-categorization
 │   ├── judge/                    # AI-as-a-Judge evaluation (sub-package)
 │   │   ├── __init__.py, gold.py, judge.py
-│   ├── gallery_svc.py            # Image gallery CRUD & metadata
+│   ├── video/                    # tela video generation (sub-package)
+│   │   ├── __init__.py, client.py, service.py, capacity.py, api.py
+│   ├── gallery_svc.py            # Image/video gallery CRUD & metadata
 │   ├── push_svc.py               # Push notification service
 │   ├── vram_svc.py               # VRAM capture & idle-trigger detection
 │   └── tools/                    # Tool-enabled chat orchestration (sub-package)
@@ -309,6 +317,10 @@ curl -s localhost:8000/status | python3 -m json.tool | grep -A4 '"strata"'   # c
 |---|---|---|
 | `/api/generate/queue` | `GET` `POST` `DELETE` | ComfyUI generation queue management |
 | `/api/generate/edit` | `POST` | Krea2 identity edit (multipart: prompt, steps, image_a, optional image_b) |
+| `/api/generate/video` | `POST` | Queue a tela video job (multipart: prompt, resolution, duration_seconds, steps, audio, optional first_frame) |
+| `/api/generate/video/{queue_id}/rerun` | `POST` | Re-queue a previous video job using its stored metadata + first frame |
+| `/api/video/status` | `GET` | tela serve reachability/readiness (`GET /health`) + video defaults/resolutions |
+| `/api/video/capacity` | `GET` | Pre-flight video RAM/VRAM + tela readiness report (`?allow_unload=false` measures only currently free resources) |
 | `/api/comfy/free` | `POST` | Free ComfyUI VRAM cache |
 | `/api/comfyui/status` | `GET` | ComfyUI container + HTTP readiness (`off`/`starting`/`ready`), idle seconds, auto-stop countdown |
 | `/api/comfyui/capacity` | `GET` | Pre-flight RAM/VRAM report (`ok`, `blocked`, `reason`, `blockers`, `required`, `available`, `loaded`); `?allow_unload=false` measures only currently free resources |
@@ -424,6 +436,11 @@ This repository implements the complete roadmap for the `llmMobile` project:
   - **Response:** HTTP 409 with an actionable message (queue counts when generating; "stop ComfyUI or wait for auto-stop" when idle). The chat tab now surfaces `detail` instead of a generic error code.
   - **Kill switch:** `STRATA_BLOCK_DURING_GENERATION=0`.
   - **Container-level fence (2026-12-12, revised):** the app guard cannot see a manual `docker restart strata` / `docker compose up -d`. The Strata deployment (`~/dev/strata`) now sets `restart: always` but starts **unloaded** (`STRATA_LAZY=1`), so a boot or direct restart no longer re-mlocks ~10 GB. The first request runs the strict `gsq/preload-check.sh` `before_load` hook (HTTP 503 unless ≥18 GB host RAM and ≥15 GB free P100 VRAM) plus `min_free_vram_mib=15000`; `idle_unload_s=900` returns to unloaded after 15 min. Measured: a direct restart → API 200 in 10 s, P100 3 MiB, model `unloaded`. `STRATA_PREFLIGHT=0` disables the start-up + hook guards; `STRATA_MIN_FREE_VRAM_MIB=0` disables only the VRAM gate.
+
+### Video Generator Capacity Guard
+- **Pre-flight gate:** `services/video/capacity.py` reports `blocked`/`reason`/`blockers` (`GET /api/video/capacity`) and refuses submission with HTTP 503 when the host cannot fit a render. It uses MQTT telemetry only and fails closed on stale/missing data.
+- **Defaults & env:** job RAM `VIDEO_REQUIRED_RAM_GB` (12), reserve `VIDEO_SYSTEM_RESERVE_RAM_GB` (2), VRAM `VIDEO_REQUIRED_VRAM_GB` (11), ComfyUI RAM reclaimed by stopping it `VIDEO_COMFY_RAM_RECLAIM_GB` (8), telemetry age `VIDEO_TELEMETRY_MAX_AGE_SECONDS` (120) with startup grace `VIDEO_TELEMETRY_WAIT_SECONDS` (5), and kill switch `VIDEO_CAPACITY_ENFORCE=0` (report only). LLM/Strata residency is treated as reclaimable (unloaded before rendering); the gate also checks `tela` `/health`.
+- **Video service env:** `TELA_URL` (default `http://host.docker.internal:8765`; this host uses `:8787`), optional `TELA_API_KEY` or `TELA_API_KEY_FILE`.
 
 ### Hybrid Agentic RAG & OpenUI Charts (Phase X, shipped 2026-12-24/25, v20 → v40)
 - **📚 RAG toggle** in the Chat tab (default OFF) gates a hybrid agentic layer: BM25+alias search and full reads over OKF bundles (`/data/okf`) plus **read-only SQLite** tools for `llm_bench.db` and the CMMS DB (`file:...?mode=ro`, single-SELECT validator). Index + Q&A cache live in a persistent writable volume (`~/llmaCPP/rag-data`).

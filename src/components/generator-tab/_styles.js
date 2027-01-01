@@ -37,7 +37,7 @@ export const generatorStyles = css`
     .thumb:hover { border-color: var(--primary); transform: scale(1.05); }
     .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 9999; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; animation: fadeIn 0.2s ease-out; }
     @keyframes fadeIn { from{opacity:0} to{opacity:1} }
-    .lightbox img { max-width: 100%; max-height: 85vh; border-radius: var(--radius-md); object-fit: contain; }
+    .lightbox img, .lightbox video { max-width: 100%; max-height: 85vh; border-radius: var(--radius-md); object-fit: contain; background: #000; }
     .lightbox-close { position: absolute; top: 16px; right: 16px; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: #fff; font-size: 1.2rem; width: 40px; height: 40px; border-radius: var(--radius-full); cursor: pointer; display: flex; align-items: center; justify-content: center; }
     .lightbox-nav { display: flex; gap: 16px; margin-top: 16px; }
     .lightbox-nav button { background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: #fff; padding: 8px 20px; border-radius: var(--radius-md); cursor: pointer; font-size: 0.9rem; }
@@ -75,6 +75,14 @@ export const generatorStyles = css`
     .steps-slider-row input[type="range"] { flex: 1; accent-color: var(--primary); }
     .steps-slider-row .steps-value { font-size: 1rem; font-weight: 600; color: var(--primary); min-width: 28px; text-align: center; }
     .edit-submit-row { margin-top: 16px; }
+    .number-input { width: 100%; padding: 11px 14px; background: rgba(0,0,0,0.25); border: 1px solid var(--border-color); border-radius: var(--radius-md); color: var(--text-primary); font-family: var(--font-sans); font-size: 0.9rem; outline: none; transition: var(--transition); box-sizing: border-box; }
+    .number-input:focus { border-color: var(--primary); }
+    .video-meta { font-size: 0.72rem; color: var(--text-muted); margin-top: 4px; }
+    .video-row { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+    .video-item { display: flex; flex-direction: column; gap: 6px; }
+    .video-thumb { width: 100%; max-width: 340px; max-height: 240px; border-radius: var(--radius-md); border: 1px solid var(--border-color); background: #000; display: block; }
+    .video-item-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; max-width: 340px; }
+    .video-name { font-size: 0.72rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     .comfy-status-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 16px; padding: 10px 12px; background: rgba(255,255,255,0.02); border: 1px solid var(--border-color); border-radius: var(--radius-md); }
     .comfy-status-info { display: flex; align-items: center; gap: 8px; font-size: 0.8rem; color: var(--text-secondary); min-width: 0; }

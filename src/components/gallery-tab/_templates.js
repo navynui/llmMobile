@@ -60,7 +60,12 @@ export function renderScrollArea(ctx) {
               @contextmenu="${e => { e.preventDefault(); logic.onLongPress(ctx, group); }}"
             >
               <div class="grid-img-wrapper">
-                <img class="grid-img" src="${group.primary.url}" alt="${group.primary.filename}" loading="lazy" />
+                ${group.primary.is_video ? html`
+                  <video class="grid-img" src="${group.primary.url}" muted playsinline preload="metadata"></video>
+                  <div class="video-badge">▶ ${group.primary.duration_seconds ? `${group.primary.duration_seconds}s` : 'Video'}</div>
+                ` : html`
+                  <img class="grid-img" src="${group.primary.url}" alt="${group.primary.filename}" loading="lazy" />
+                `}
                 
                 ${group.type === 'group' ? html`
                   <div class="group-badge">${group.images.length} images</div>
@@ -76,7 +81,9 @@ export function renderScrollArea(ctx) {
               <div class="grid-info">
                 <div class="grid-prompt">${group.prompt || 'No prompt info'}</div>
                 <div class="grid-meta">
-                  <span>Seed: ${group.seed || 'N/A'}</span>
+                  ${group.primary.is_video ? html`
+                    <span>${group.primary.resolution || 'Video'}${group.primary.duration_seconds ? ` · ${group.primary.duration_seconds}s` : ''}</span>
+                  ` : html`<span>Seed: ${group.seed || 'N/A'}</span>`}
                   <span>${group.timestamp ? new Date(group.timestamp).toLocaleDateString() : ''}</span>
                 </div>
               </div>
@@ -111,7 +118,11 @@ export function renderLightbox(ctx) {
         <div class="lightbox-carousel" @scroll="${(e) => logic.onCarouselScroll(ctx, e)}">
           ${ctx.lightbox.images.map(img => html`
             <div class="carousel-slide">
-              <img src="${img.url}" alt="${img.filename}" />
+              ${img.is_video ? html`
+                <video src="${img.url}" controls playsinline preload="metadata"></video>
+              ` : html`
+                <img src="${img.url}" alt="${img.filename}" />
+              `}
             </div>
           `)}
         </div>
@@ -125,7 +136,15 @@ export function renderLightbox(ctx) {
         <div class="lb-meta">
           ${lbImg.prompt ? html`<div class="lb-prompt">${lbImg.prompt}</div>` : ''}
           <div class="lb-details">
-            ${lbImg.seed ? `Seed: ${lbImg.seed}` : ''}
+            ${lbImg.is_video ? html`
+              ${lbImg.resolution ? `Resolution: ${lbImg.resolution}` : ''}
+              ${lbImg.duration_seconds ? ` · ${lbImg.duration_seconds}s` : ''}
+              ${lbImg.frames ? ` · ${lbImg.frames} frames` : ''}
+              ${lbImg.steps ? ` · ${lbImg.steps} steps` : ''}
+              ${lbImg.audio ? ` · Audio: ${lbImg.audio}` : ''}
+            ` : html`
+              ${lbImg.seed ? `Seed: ${lbImg.seed}` : ''}
+            `}
             ${lbImg.model ? ` · Model: ${lbImg.model}` : ''}
             ${lbImg.timestamp ? ` · ${new Date(lbImg.timestamp).toLocaleString()}` : ''}
           </div>
@@ -151,14 +170,20 @@ export function renderActionSheet(ctx) {
     <div class="action-sheet-backdrop" @click="${() => logic.closeActionMenu(ctx)}">
       <div class="action-sheet" @click="${e => e.stopPropagation()}">
         <div class="action-sheet-header">
-          <div class="action-sheet-title">Image Options</div>
+          <div class="action-sheet-title">${ctx.activeActionMenu.primary?.is_video ? 'Video Options' : 'Image Options'}</div>
           <button class="action-sheet-close" @click="${() => logic.closeActionMenu(ctx)}">✕</button>
         </div>
         
         <div class="action-sheet-info">
           <p class="action-sheet-prompt">${ctx.activeActionMenu.prompt || 'No prompt info'}</p>
           <div class="action-sheet-meta">
-            ${ctx.activeActionMenu.seed ? html`<span>Seed: ${ctx.activeActionMenu.seed}</span>` : ''}
+            ${ctx.activeActionMenu.primary?.is_video ? html`
+              ${ctx.activeActionMenu.primary.resolution ? html`<span>${ctx.activeActionMenu.primary.resolution}</span>` : ''}
+              ${ctx.activeActionMenu.primary.duration_seconds ? html`<span>${ctx.activeActionMenu.primary.duration_seconds}s</span>` : ''}
+              ${ctx.activeActionMenu.primary.frames ? html`<span>${ctx.activeActionMenu.primary.frames}f</span>` : ''}
+            ` : html`
+              ${ctx.activeActionMenu.seed ? html`<span>Seed: ${ctx.activeActionMenu.seed}</span>` : ''}
+            `}
             ${ctx.activeActionMenu.model ? html`<span>Model: ${ctx.activeActionMenu.model}</span>` : ''}
           </div>
         </div>
@@ -168,9 +193,11 @@ export function renderActionSheet(ctx) {
             <button class="action-btn" @click="${() => { logic.copyPrompt(ctx, ctx.activeActionMenu.primary); logic.closeActionMenu(ctx); }}">
               📋 Copy Prompt
             </button>
-            <button class="action-btn" @click="${() => { logic.regenerateImage(ctx, ctx.activeActionMenu.primary); logic.closeActionMenu(ctx); }}">
-              🔄 Regenerate Image
-            </button>
+            ${!ctx.activeActionMenu.primary?.is_video ? html`
+              <button class="action-btn" @click="${() => { logic.regenerateImage(ctx, ctx.activeActionMenu.primary); logic.closeActionMenu(ctx); }}">
+                🔄 Regenerate Image
+              </button>
+            ` : ''}
           ` : ''}
           <button class="action-btn" @click="${() => { logic.openMoveModal(ctx, ctx.activeActionMenu); }}">
             ${icons.folder} Move to Folder
@@ -179,7 +206,7 @@ export function renderActionSheet(ctx) {
             ☑️ ${logic.isGroupSelected(ctx, ctx.activeActionMenu) ? 'Deselect Item' : 'Select Item'}
           </button>
           <button class="action-btn danger" @click="${() => { logic.deleteGroup(ctx, ctx.activeActionMenu); logic.closeActionMenu(ctx); }}">
-            🗑️ Delete Image(s)
+            🗑️ Delete ${ctx.activeActionMenu.primary?.is_video ? 'Video' : 'Image(s)'}
           </button>
         </div>
       </div>

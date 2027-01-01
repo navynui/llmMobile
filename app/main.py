@@ -5,7 +5,7 @@ import datetime
 import traceback
 import time
 import uuid
-from fastapi import FastAPI, Request, BackgroundTasks, File, UploadFile, Form
+from fastapi import FastAPI, Request, BackgroundTasks, File, UploadFile, Form, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from utils.common import (
@@ -59,6 +59,16 @@ from services.comfy.api import (
 )
 from services.comfy.comfyio import _free_comfy_cache as svc_free_comfy_cache, _upload_comfy_image
 from services.comfy.api import submit_edit_to_queue as svc_submit_edit_to_queue
+from services.video.api import (
+    submit_video_to_queue as svc_submit_video_to_queue,
+    rerun_video_item as svc_rerun_video_item,
+    get_video_status as svc_get_video_status,
+    get_video_capacity as svc_get_video_capacity,
+)
+from services.video.service import (
+    normalize_resolution as video_normalize_resolution,
+    save_first_frame_upload as video_save_first_frame,
+)
 from services.comfy.lifecycle import (
     get_comfy_status as svc_get_comfy_status,
     start_comfy as svc_start_comfy,
@@ -383,6 +393,73 @@ async def route_generate_edit(
         image_b_filename=image_b_filename,
     )
     return result
+
+@app.post("/api/generate/video")
+async def route_generate_video(
+    prompt: str = Form(...),
+    resolution: str = Form("736x1280"),
+    duration_seconds: float = Form(5.0),
+    steps: int = Form(8),
+    audio: bool = Form(True),
+    first_frame: UploadFile | None = File(None),
+):
+    """Queue a tela video generation job (optional first-frame image upload)."""
+    if not (prompt or "").strip():
+        raise HTTPException(status_code=400, detail="Video prompt must not be empty.")
+    try:
+        resolution = video_normalize_resolution(resolution)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    first_frame_path = None
+    first_frame_filename = None
+    if first_frame is not None and first_frame.filename:
+        try:
+            data = await first_frame.read()
+            first_frame_path = video_save_first_frame(
+                first_frame.filename, data, first_frame.content_type
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            raise HTTPException(
+                status_code=500, detail=f"Failed to store first-frame image: {e}"
+            )
+        first_frame_filename = os.path.basename(first_frame.filename)
+
+    try:
+        return await svc_submit_video_to_queue(
+            prompt=prompt,
+            resolution=resolution,
+            duration_seconds=duration_seconds,
+            steps=steps,
+            audio=audio,
+            first_frame_path=first_frame_path,
+            first_frame_filename=first_frame_filename,
+        )
+    except Exception:
+        if first_frame_path:
+            try:
+                os.remove(os.path.join(IMAGE_GEN_OUTPUT, first_frame_path))
+            except OSError:
+                pass
+        raise
+
+
+@app.post("/api/generate/video/{queue_id}/rerun")
+async def route_rerun_video(queue_id: str):
+    return await svc_rerun_video_item(queue_id)
+
+
+@app.get("/api/video/status")
+async def route_video_status():
+    return await svc_get_video_status()
+
+
+@app.get("/api/video/capacity")
+async def route_video_capacity(allow_unload: bool = True):
+    return await svc_get_video_capacity(allow_unload=allow_unload)
+
 
 @app.get("/api/generate/queue")
 def get_queue():

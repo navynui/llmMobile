@@ -1,4 +1,4 @@
-const CACHE_NAME = 'llm-mobile-v43';
+const CACHE_NAME = 'llm-mobile-v44';
 const ASSETS = [
   '/',
   '/index.html',
@@ -40,6 +40,13 @@ self.addEventListener('fetch', (event) => {
       url.pathname.startsWith('/models') ||
       url.pathname.startsWith('/ws') ||
       event.request.method !== 'GET') {
+    return;
+  }
+
+  // Never intercept video media or Range requests — let the browser stream and
+  // seek directly against the server (caching MP4s breaks seeking and bloats cache).
+  if ((url.pathname.startsWith('/images/') && /\.(mp4|webm)$/i.test(url.pathname)) ||
+      event.request.headers.get('range')) {
     return;
   }
 

@@ -71,6 +71,15 @@ default only fills a gap. Benchmarks are deliberately not touched: their numbers
 comparable across runs.
 
 
+### Video Generator (host `tela serve`)
+The Generator tab has a **🎬 Video Generator** card below Image Edit, backed by the host's `tela serve` HTTP API (`services/video/`). The container has no GPU/tela binary; it calls `TELA_URL` (default `http://host.docker.internal:8765`; optional `TELA_API_KEY` / `TELA_API_KEY_FILE`). Run tela on the host bound to an address the container can reach, e.g. `tela serve --models ~/.tela/models --vram-budget 11gb --listen 0.0.0.0:8765 --start-free` (the default `127.0.0.1` bind is not reachable via `host.docker.internal`; if the host firewall blocks 8765, pick an allowed port and set `TELA_URL`). On this host, the user unit `tela-serve.service` listens on **8787** and the compose file sets `TELA_URL=http://host.docker.internal:8787`.
+
+- **Request contract:** `POST /v1/videos` is JSON only (`prompt`, `frames`, `width`, `height`, `steps`, `audio` = `generate|none`, optional `input_reference` data URI). Do **not** send `fps` — tela serve rejects it as `unknown option 'fps'`. 24 fps, duration 1–10 s, `frames = round(seconds * 24)` (default 5 s → 120 frames). Resolution whitelist: `736x1280`, `1280x736`, `1024x1024`, `480x832`, `832x480`, `512x512`.
+- **Output:** `video-0001.mp4` … `video-9999.mp4` in `IMAGE_GEN_OUTPUT` (wrap to first free slot after 9999), atomic `.part`→rename, sidecar `video-NNNN.json`, first frame copied as `video-NNNN-input.<ext>`. Uploads live under `IMAGE_GEN_OUTPUT/.video_uploads/`. Output appears in the Gallery (`media_type: "video"`), served from `/images` with range requests (the service worker bypasses video/Range requests).
+- **Queue & GPU:** Jobs share the Generation Queue with `model: "tela-video"` and run serially. `queue_worker` does **not** call `ensure_comfy_ready()` for video-only queues; before a video render it unloads llama/Strata (`swap_vram_for_generation` framework) and frees/stops ComfyUI, then checks `services/video/capacity.py` (fail-closed MQTT gate, 11 GB VRAM + RAM reserve, tela `/health`). After the last video job `POST /free` is called; existing LLM cooldown/reload behavior still runs.
+- **Guards:** While a video job is queued/running, `is_video_active()` is true: `strata_guard`/`engine_guard` refuse lazy loads and benchmark starts (HTTP 409), and `services/comfy/capacity.py` adds a `video_job_active` blocker so ComfyUI cannot be started during video work. Cancellation sets the item `cancelled`; `run_video_job` deletes the tela job when possible (`DELETE /v1/videos/{id}`; tela refuses while in-progress, so it polls to completion and discards), and never leaves `.part` files behind.
+- **Capacity config:** `VIDEO_REQUIRED_RAM_GB` (12), `VIDEO_SYSTEM_RESERVE_RAM_GB` (2), `VIDEO_REQUIRED_VRAM_GB` (11), `VIDEO_COMFY_RAM_RECLAIM_GB` (8), `VIDEO_TELEMETRY_MAX_AGE_SECONDS` (120), `VIDEO_CAPACITY_ENFORCE=0` (report only). The gate fails closed on stale MQTT telemetry and checks tela `/health`; LLM/Strata residency is reclaimed by the pre-render unload.
+
 ### ComfyUI On-Demand Lifecycle
 ComfyUI (the `comfyui` container, port 8188) is managed on demand via the Docker SDK (`services/comfy/lifecycle.py`):
 
@@ -447,6 +456,7 @@ The entire codebase has been refactored from monolithic files into focused, sing
 * Module-level shared state lives in **one** sub-module only (e.g., `queue_state.py`, `state.py`) and is imported everywhere else — never duplicated.
 * `get_quantization_from_name` is canonical in `utils/common.py` — import from there, not from service modules.
 * `services/vram_svc.py` is a shared leaf — never import `benchmark` or `comfy` from it; the dependency arrow is one-way.
+* `services/video/` follows the same sub-package pattern (`client.py` HTTP adapter, `service.py` validation/naming/render pipeline, `capacity.py` pre-flight gate, `api.py` queue/status routes) and exposes its public surface through `__init__.py`.
 * Legacy `services/<name>_svc.py` compat files were removed after callers were migrated; imports should now target the sub-package modules directly (e.g., `from services.benchmark.api import run_benchmark`).
 
 ### ComfyUI Capacity Guard (Phase V)

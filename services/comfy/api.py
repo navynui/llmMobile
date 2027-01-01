@@ -266,7 +266,7 @@ async def cancel_queue_item(queue_id: str) -> dict:
                 "queued",
                 "running",
             ):
-                if item["status"] == "running":
+                if item["status"] == "running" and item.get("model") != "tela-video":
                     try:
                         _COMFY_HTTP.post("/interrupt")
                     except Exception as e:

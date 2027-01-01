@@ -22,6 +22,8 @@ def test_routes_exist(mock_docker):
         "/models-strata", "/models-strata/vision-capabilities",
         "/api/llm-strata/models", "/api/llm-strata/models/load", "/api/llm-strata/models/unload",
         "/api/chat-strata/completions",
+        "/api/generate/video", "/api/generate/video/{queue_id}/rerun",
+        "/api/video/status", "/api/video/capacity",
     }
 
     actual_paths = {route.path for route in app.routes}
@@ -55,7 +57,8 @@ def test_chat_endpoint(mock_docker):
     from app.main import app
     client = TestClient(app)
     resp = client.post("/api/chat/completions", json={})
-    assert resp.status_code in (200, 400, 422, 502)
+    # 409: engine guard refuses a lazy load while Strata holds a model
+    assert resp.status_code in (200, 400, 409, 422, 502)
 
 def test_queue_endpoints(mock_docker):
     from app.main import app

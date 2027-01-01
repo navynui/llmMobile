@@ -154,6 +154,24 @@ def _llama_blocks_msg(llama_model: str, action: str) -> str:
     )
 
 
+def _video_blocks_msg(action: str) -> str:
+    return (
+        f"Cannot {action} on llama-server: a tela video generation job is queued "
+        "or running and needs the RTX 3060 (~11 GB VRAM) plus the host RAM. "
+        "Wait for the video queue to finish, then retry."
+    )
+
+
+def video_generation_active() -> bool:
+    """True while a tela video job is queued or running."""
+    try:
+        from services.comfy.queue_state import is_video_active
+
+        return bool(is_video_active())
+    except Exception:
+        return False
+
+
 def guard_llama_load(action: str = "load") -> None:
     """Raise HTTP 409 when a llama-server model must not load right now.
 
@@ -161,6 +179,8 @@ def guard_llama_load(action: str = "load") -> None:
     """
     if not exclusion_enabled():
         return
+    if video_generation_active():
+        raise HTTPException(status_code=409, detail=_video_blocks_msg(action))
     strata_model = strata_model_loaded_sync()
     if strata_model:
         raise HTTPException(status_code=409, detail=_strata_blocks_msg(strata_model, action))
@@ -171,12 +191,16 @@ async def guard_llama_chat() -> None:
 
     A chat to an already-loaded llama model adds no footprint, so it stays
     allowed. When llama-server is unloaded and Strata holds a model, the
-    request would load the second engine and is refused instead.
+    request would load the second engine and is refused instead. While a tela
+    video job is queued/running, an unloaded llama-server must not lazy-load
+    its weights onto the shared GPU.
     """
     if not exclusion_enabled():
         return
     if await llama_model_loaded():
         return  # already resident; no new allocation
+    if video_generation_active():
+        raise HTTPException(status_code=409, detail=_video_blocks_msg("chat with"))
     strata_model = await strata_model_loaded()
     if strata_model:
         raise HTTPException(status_code=409, detail=_strata_blocks_msg(strata_model, "chat with"))
@@ -192,6 +216,15 @@ async def guard_other_engine_for_benchmark(server: str) -> None:
     """
     if not exclusion_enabled():
         return
+    if video_generation_active():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Cannot start a benchmark: a tela video generation job is queued "
+                "or running and needs the full RTX 3060. Wait for the video queue "
+                "to finish, then retry."
+            ),
+        )
     if server == "strata":
         other = await llama_model_loaded()
         if other:

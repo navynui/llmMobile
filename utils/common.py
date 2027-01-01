@@ -36,6 +36,7 @@ MODEL_ZIMAGE = "z-image-turbo"
 MODEL_KREA = "krea2-turbo"
 MODEL_BOOGU = "boogu-turbo"
 MODEL_KREA_EDIT = "krea2-edit"
+MODEL_TELA_VIDEO = "tela-video"
 
 KREA2_EDIT1_WORKFLOW_PATH = "/app/Image1_krea2_edit.json"
 if not os.path.exists(KREA2_EDIT1_WORKFLOW_PATH):
@@ -110,6 +111,41 @@ def get_strata_headers(extra: dict | None = None) -> dict:
 
 def is_strata_url(url: str) -> bool:
     return "strata" in (url or "") or ":8090" in (url or "")
+
+
+# --- tela video service (host `tela serve` HTTP API) ---
+def get_tela_url() -> str:
+    url = (os.environ.get("TELA_URL") or "").strip().rstrip("/")
+    if url:
+        if not url.startswith("http://") and not url.startswith("https://"):
+            url = f"http://{url}"
+        return url
+    host = (os.environ.get("TELA_HOST") or "").strip()
+    if not host:
+        host = "host.docker.internal:8765" if os.path.exists("/.dockerenv") else "127.0.0.1:8765"
+    if host.startswith("http://") or host.startswith("https://"):
+        return host.rstrip("/")
+    return f"http://{host}"
+
+
+def get_tela_api_key() -> str:
+    key = (os.environ.get("TELA_API_KEY") or "").strip()
+    if key:
+        return key
+    path = os.environ.get("TELA_API_KEY_FILE", "/run/secrets/tela_api_key")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def get_tela_headers(extra: dict | None = None) -> dict:
+    headers = dict(extra or {})
+    key = get_tela_api_key()
+    if key:
+        headers.setdefault("Authorization", f"Bearer {key}")
+    return headers
 
 
 #: Qwen4-35B-A3B on Strata reasons by default (effort `high`, the model's own default), and there
