@@ -138,6 +138,7 @@ def test_run_video_job_success_with_first_frame(tmp_path, monkeypatch):
     item = {
         "id": "q1234",
         "prompt": "a cat waves hello",
+        "negative_prompt": "blurry, extra fingers",
         "resolution": "736x1280",
         "duration_seconds": 5,
         "frames": 120,
@@ -161,6 +162,7 @@ def test_run_video_job_success_with_first_frame(tmp_path, monkeypatch):
     assert (tmp_path / "video-0001-input.png").read_bytes() == b"PNGDATA"
     sidecar = json.loads((tmp_path / "video-0001.json").read_text())
     assert sidecar["prompt"] == "a cat waves hello"
+    assert sidecar["negative_prompt"] == "blurry, extra fingers"
     assert sidecar["resolution"] == "736x1280"
     assert sidecar["duration_seconds"] == 5.0
     assert sidecar["frames"] == 120
@@ -174,6 +176,7 @@ def test_run_video_job_success_with_first_frame(tmp_path, monkeypatch):
 
     sub = calls["submit"][0]
     assert sub["prompt"] == "a cat waves hello"
+    assert sub["prompt_neg"] == "blurry, extra fingers"
     assert (sub["width"], sub["height"]) == (736, 1280)
     assert sub["frames"] == 120
     assert sub["steps"] == 8
@@ -197,11 +200,34 @@ def test_run_video_job_without_first_frame_omits_input_reference(tmp_path, monke
     }
     result = asyncio.run(vsvc.run_video_job(item, poll_interval=0.01, output_dir=str(tmp_path)))
     assert calls["submit"][0]["input_reference"] is None
+    assert calls["submit"][0]["prompt_neg"] is None   # no negative_prompt in item
     assert calls["submit"][0]["audio"] == "none"
     assert result["first_frame_saved"] is None
     sidecar = json.loads((tmp_path / "video-0001.json").read_text())
     assert sidecar["first_frame"] is None
     assert sidecar["audio"] == "none"
+
+
+def test_run_video_job_quality_mode_uses_base_checkpoint_and_cfg(tmp_path, monkeypatch):
+    monkeypatch.setattr(vsvc, "IMAGE_GEN_OUTPUT", str(tmp_path))
+    calls = _mock_tela(monkeypatch, [
+        {"id": "vid_test_1", "status": "completed", "progress": 100},
+    ])
+    item = {
+        "id": "q1", "prompt": "quality pass", "resolution": "1280x736",
+        "duration_seconds": 5, "frames": 120, "steps": 20, "audio": False,
+        "negative_prompt": "blurry, watermark", "quality_mode": True, "cfg": 3.5,
+    }
+    result = asyncio.run(vsvc.run_video_job(item, poll_interval=0.01, output_dir=str(tmp_path)))
+    sub = calls["submit"][0]
+    assert sub["model"] == vsvc.VIDEO_QUALITY_CHECKPOINT
+    assert sub["cfg"] == 3.5
+    assert sub["prompt_neg"] == "blurry, watermark"
+    sidecar = json.loads((tmp_path / "video-0001.json").read_text())
+    assert sidecar["quality_mode"] is True
+    assert sidecar["cfg"] == 3.5
+    assert sidecar["checkpoint"] == vsvc.VIDEO_QUALITY_CHECKPOINT
+    assert result["filename"] == "video-0001.mp4"
 
 
 def test_run_video_job_failure_cleans_up(tmp_path, monkeypatch):
@@ -370,6 +396,7 @@ def test_submit_video_to_queue_and_rerun(monkeypatch, tmp_path):
         res = await vapi.submit_video_to_queue(
             prompt="hello video", resolution="480x832",
             duration_seconds=5, steps=8, audio=True,
+            negative_prompt="  blurry, watermark  ",
         )
         # queue_worker task may start; capture it but do not run network code
         rerun = await vapi.rerun_video_item(res["queue_id"])
@@ -385,6 +412,8 @@ def test_submit_video_to_queue_and_rerun(monkeypatch, tmp_path):
     assert item["model"] == "tela-video"
     assert item["resolution"] == "480x832"
     assert item["steps"] == 8 and item["audio"] is True
+    assert item["negative_prompt"] == "blurry, watermark"   # stripped, kept for rerun
+    assert qstate._gen_queue[1]["negative_prompt"] == "blurry, watermark"
     qstate._gen_queue.clear()
 
 
@@ -401,6 +430,34 @@ def test_submit_video_validation_and_preflight(monkeypatch):
     with pytest.raises(HTTPException) as ei:
         asyncio.run(vapi.submit_video_to_queue(prompt="x", resolution="999x999"))
     assert ei.value.status_code == 400
+    # tela rule: cfg > 1.0 requires a non-empty negative prompt
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(vapi.submit_video_to_queue(
+            prompt="x", resolution="512x512", quality_mode=True, negative_prompt=""
+        ))
+    assert ei.value.status_code == 400
+
+
+def test_submit_video_quality_mode_item_and_rerun(monkeypatch, tmp_path):
+    monkeypatch.setattr(vsvc, "IMAGE_GEN_OUTPUT", str(tmp_path))
+    import services.video.api as vapi
+    import services.comfy.worker as worker
+
+    monkeypatch.setattr(worker, "queue_worker", lambda send_push_fn=None: _noop())
+    monkeypatch.setattr(vapi, "_preflight_video_or_503", AsyncMock(return_value={"ok": True}))
+
+    res = asyncio.run(vapi.submit_video_to_queue(
+        prompt="quality", resolution="512x512", quality_mode=True,
+        negative_prompt="bad", cfg=None,
+    ))
+    item = qstate._gen_queue[0]
+    assert item["quality_mode"] is True
+    assert item["cfg"] == vsvc.VIDEO_DEFAULT_CFG   # None → 3.5 default
+    assert res["frames"] == 120
+    asyncio.run(vapi.rerun_video_item(res["queue_id"]))
+    assert qstate._gen_queue[1]["quality_mode"] is True
+    assert qstate._gen_queue[1]["cfg"] == vsvc.VIDEO_DEFAULT_CFG
+    qstate._gen_queue.clear()
 
 
 def test_queue_cancel_video_does_not_interrupt_comfy(monkeypatch):
@@ -443,9 +500,24 @@ def test_video_routes_registered_and_status(mock_docker, monkeypatch):
     # invalid resolution rejected before touching queue/tela
     resp = client.post("/api/generate/video", data={
         "prompt": "x", "resolution": "999x999", "duration_seconds": "5",
-        "steps": "8", "audio": "true",
+        "steps": "8", "audio": "true", "negative_prompt": "blurry",
     })
     assert resp.status_code == 400
+
+    # negative_prompt + quality-mode form fields are wired through to the queue service
+    import app.main as amain
+    mock_submit = AsyncMock(return_value={"queue_id": "q_test"})
+    monkeypatch.setattr(amain, "svc_submit_video_to_queue", mock_submit)
+    resp = client.post("/api/generate/video", data={
+        "prompt": "x", "resolution": "512x512", "duration_seconds": "5",
+        "steps": "8", "audio": "true", "negative_prompt": "blurry, watermark",
+        "quality_mode": "true", "cfg": "3.5",
+    })
+    assert resp.status_code == 200
+    kwargs = mock_submit.await_args.kwargs
+    assert kwargs["negative_prompt"] == "blurry, watermark"
+    assert kwargs["quality_mode"] is True
+    assert kwargs["cfg"] == 3.5
 
 
 # ── HTTP client adapter (mocked httpx) ──────────────────────────────────────
@@ -493,6 +565,7 @@ def test_client_submit_payload_matches_tela_contract(monkeypatch):
     data = asyncio.run(vclient.submit_video(
         prompt="hello", frames=120, width=736, height=1280, steps=8,
         audio="generate", fps=24, input_reference="data:image/png;base64,AA==",
+        prompt_neg="blurry, watermark",
     ))
     assert data["id"] == "vid_abc"
     method, path, kwargs = _FakeAsyncClient.calls[-1]
@@ -504,8 +577,24 @@ def test_client_submit_payload_matches_tela_contract(monkeypatch):
     assert (body["width"], body["height"]) == (736, 1280)
     assert body["steps"] == 8 and body["audio"] == "generate"
     assert body["input_reference"] == "data:image/png;base64,AA=="
+    assert body["prompt_neg"] == "blurry, watermark"
     assert "fps" not in body          # tela serve rejects unknown option 'fps'
     assert "model" not in body
+
+
+def test_client_submit_quality_mode_payload(monkeypatch):
+    _FakeAsyncClient.calls = []
+    _FakeAsyncClient.response = _FakeResponse(200, {"id": "vid_abc"})
+    monkeypatch.setattr(vclient.httpx, "AsyncClient", _FakeAsyncClient)
+    asyncio.run(vclient.submit_video(
+        prompt="hello", frames=480, width=1280, height=736, steps=20, audio="generate",
+        prompt_neg="blurry", model=vsvc.VIDEO_QUALITY_CHECKPOINT, cfg=3.5,
+    ))
+    body = _FakeAsyncClient.calls[-1][2]["json"]
+    assert body["model"] == vsvc.VIDEO_QUALITY_CHECKPOINT
+    assert body["cfg"] == 3.5
+    assert body["prompt_neg"] == "blurry"
+    assert body["steps"] == 20
 
 
 def test_client_submit_omits_input_reference_without_first_frame(monkeypatch):
@@ -517,6 +606,7 @@ def test_client_submit_omits_input_reference_without_first_frame(monkeypatch):
     ))
     body = _FakeAsyncClient.calls[-1][2]["json"]
     assert "input_reference" not in body
+    assert "prompt_neg" not in body   # omitted when empty (tela rejects unknown fields)
     assert "fps" not in body
 
 

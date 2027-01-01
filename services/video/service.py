@@ -30,6 +30,13 @@ VIDEO_MAX_DURATION = 10.0
 VIDEO_DEFAULT_STEPS = 8
 VIDEO_MIN_STEPS = 1
 VIDEO_MAX_STEPS = 50
+# Quality mode: un-distilled base checkpoint (real CFG/negative-prompt steering),
+# no turbo fold. The default preset's folded checkpoint carries the distilled
+# schedule, so switching `model` also opts out of it (preset auto-resolve rule).
+VIDEO_QUALITY_CHECKPOINT = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+VIDEO_DEFAULT_CFG = 3.5
+VIDEO_MIN_CFG = 1.0
+VIDEO_MAX_CFG = 6.0
 VIDEO_RESOLUTIONS = [
     "736x1280",   # portrait max
     "1280x736",   # landscape max
@@ -85,6 +92,17 @@ def normalize_steps(steps) -> int:
     except (TypeError, ValueError):
         value = VIDEO_DEFAULT_STEPS
     return max(VIDEO_MIN_STEPS, min(VIDEO_MAX_STEPS, value))
+
+
+def normalize_cfg(cfg) -> float:
+    """Clamp CFG to [1.0, 6.0]; invalid/missing falls back to the default."""
+    try:
+        value = float(cfg)
+    except (TypeError, ValueError):
+        value = VIDEO_DEFAULT_CFG
+    if value != value:  # NaN
+        value = VIDEO_DEFAULT_CFG
+    return max(VIDEO_MIN_CFG, min(VIDEO_MAX_CFG, value))
 
 
 def normalize_resolution(resolution: str | None) -> str:
@@ -289,6 +307,10 @@ async def run_video_job(
     frames = max(1, min(compute_frames(VIDEO_MAX_DURATION), frames))
     steps = normalize_steps(item.get("steps", VIDEO_DEFAULT_STEPS))
     audio = audio_mode(item.get("audio", True))
+    negative_prompt = (item.get("negative_prompt") or "").strip()
+    quality_mode = parse_bool(item.get("quality_mode"), False)
+    cfg_value = normalize_cfg(item.get("cfg")) if quality_mode else None
+    checkpoint = VIDEO_QUALITY_CHECKPOINT if quality_mode else None
     poll = _POLL_INTERVAL if poll_interval is None else float(poll_interval)
     timeout = _JOB_TIMEOUT if timeout_seconds is None else float(timeout_seconds)
 
@@ -317,6 +339,9 @@ async def run_video_job(
             audio=audio,
             fps=VIDEO_FPS,
             input_reference=input_reference,
+            prompt_neg=negative_prompt or None,
+            model=checkpoint,
+            cfg=cfg_value,
         )
         video_id = resp["id"]
         item["tela_video_id"] = video_id
@@ -412,6 +437,10 @@ async def run_video_job(
         )
         metadata = {
             "prompt": prompt,
+            "negative_prompt": negative_prompt,
+            "quality_mode": quality_mode,
+            "cfg": cfg_value,
+            "checkpoint": checkpoint,
             "resolution": resolution,
             "duration_seconds": duration,
             "duration": duration,

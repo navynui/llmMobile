@@ -77,7 +77,9 @@ async def submit_video(
     audio: str = "generate",
     fps: int = 24,
     input_reference: str | None = None,
+    prompt_neg: str | None = None,
     model: str | None = None,
+    cfg: float | None = None,
 ) -> dict:
     """Submit a video job to ``POST /v1/videos`` and return the job object."""
     # NOTE: tela serve rejects an explicit `fps` field ("unknown option
@@ -92,8 +94,16 @@ async def submit_video(
     }
     if input_reference:
         payload["input_reference"] = input_reference
+    # `prompt_neg` mirrors the CLI's --prompt-neg; tela rejects unknown fields,
+    # so it is only sent when non-empty (verified against the live API).
+    if prompt_neg:
+        payload["prompt_neg"] = prompt_neg
+    # `model` overrides the preset checkpoint per request (verified: response
+    # echoes it); `cfg` > 1.0 requires a non-empty prompt_neg (tela enforces).
     if model:
         payload["model"] = model
+    if cfg is not None:
+        payload["cfg"] = float(cfg)
 
     url = _base_url()
     try:

@@ -1,5 +1,5 @@
 import { html } from 'lit';
-import { RESOLUTIONS, VIDEO_RESOLUTIONS, computeVideoFrames, VIDEO_FPS } from './_logic.js';
+import { RESOLUTIONS, VIDEO_RESOLUTIONS, computeVideoFrames, VIDEO_FPS, VIDEO_QUALITY_STEPS } from './_logic.js';
 
 const WORKFLOWS = [
   { id: 'zimage', label: '⚡ Z-Image Turbo' },
@@ -127,6 +127,21 @@ export function renderVideoForm(ctx) {
         <label>Prompt</label>
         <textarea .value="${ctx.videoPrompt}" @input="${e => { ctx.videoPrompt = e.target.value; }}" placeholder="Describe the video, including dialogue / voice cues…"></textarea>
       </div>
+      <div style="margin-top:14px;">
+        <label>Negative Prompt</label>
+        <textarea .value="${ctx.videoNegativePrompt}" @input="${e => { ctx.videoNegativePrompt = e.target.value; ctx._saveVideoPrefs(); }}" placeholder="What to avoid…"></textarea>
+      </div>
+      <div style="margin-top:12px; display:flex; align-items:center; gap:8px;">
+        <input type="checkbox" id="videoQuality" .checked="${ctx.videoQualityMode}" @change="${e => ctx._toggleQualityMode(e.target.checked)}" style="width:auto; cursor:pointer;" />
+        <label for="videoQuality" style="margin-bottom:0; cursor:pointer; font-size:0.85rem; user-select:none;">Quality mode — base INT8 checkpoint, no turbo fold, CFG steering (steps → ${VIDEO_QUALITY_STEPS})</label>
+      </div>
+      ${ctx.videoQualityMode ? html`
+        <div class="steps-slider-row" style="margin-top:10px;">
+          <label style="margin-bottom:0; white-space:nowrap;">CFG:</label>
+          <input type="range" min="1" max="6" step="0.1" .value="${ctx.videoCfg}" @input="${e => { ctx.videoCfg = parseFloat(e.target.value); ctx._saveVideoPrefs(); ctx.requestUpdate(); }}" />
+          <span class="steps-value">${Number(ctx.videoCfg).toFixed(1)}</span>
+        </div>
+      ` : ''}
       ${ctx.videoErrorMsg ? html`<p class="error-msg">${ctx.videoErrorMsg}</p>` : ''}
       <div class="edit-submit-row">
         <button class="generate-btn" @click="${ctx._submitVideo}" ?disabled="${ctx.videoSubmitting || !ctx.videoPrompt.trim()}">

@@ -1,7 +1,7 @@
 import { LitElement, html } from 'lit';
 import { opQueue } from '../utils/op-queue.js';
 import { generatorStyles } from './generator-tab/_styles.js';
-import { submitTask, cancelItem, clearDone, regenerateSingleImage, rerunItem, submitEditTask, submitVideoTask, refreshComfyStatus, toggleComfy, refreshVideoStatus, VIDEO_RESOLUTIONS } from './generator-tab/_logic.js';
+import { submitTask, cancelItem, clearDone, regenerateSingleImage, rerunItem, submitEditTask, submitVideoTask, refreshComfyStatus, toggleComfy, refreshVideoStatus, VIDEO_RESOLUTIONS, DEFAULT_VIDEO_NEGATIVE_PROMPT, VIDEO_DEFAULT_CFG, VIDEO_QUALITY_STEPS } from './generator-tab/_logic.js';
 import { renderForm, renderEditForm, renderVideoForm, renderQueue, renderLightbox, renderActionSheet } from './generator-tab/_templates.js';
 
 export class GeneratorTab extends LitElement {
@@ -26,6 +26,9 @@ export class GeneratorTab extends LitElement {
     comfyBusy: { type: Boolean },
     comfyDetail: { type: Object },
     videoPrompt: { type: String },
+    videoNegativePrompt: { type: String },
+    videoQualityMode: { type: Boolean },
+    videoCfg: { type: Number },
     videoResolution: { type: String },
     videoDuration: { type: Number },
     videoSteps: { type: Number },
@@ -67,6 +70,11 @@ export class GeneratorTab extends LitElement {
 
     const savedDuration = parseFloat(localStorage.getItem('vid_duration') || '5');
     this.videoPrompt = '';
+    const savedNeg = localStorage.getItem('vid_negative_prompt');
+    this.videoNegativePrompt = savedNeg === null ? DEFAULT_VIDEO_NEGATIVE_PROMPT : savedNeg;
+    this.videoQualityMode = localStorage.getItem('vid_quality') === '1';
+    const savedCfg = parseFloat(localStorage.getItem('vid_cfg'));
+    this.videoCfg = isNaN(savedCfg) ? VIDEO_DEFAULT_CFG : Math.max(1, Math.min(6, savedCfg));
     const savedRes = localStorage.getItem('vid_resolution') || '736x1280';
     this.videoResolution = VIDEO_RESOLUTIONS.includes(savedRes) ? savedRes : '736x1280';
     this.videoDuration = isNaN(savedDuration) ? 5 : Math.max(1, Math.min(10, savedDuration));
@@ -117,6 +125,18 @@ export class GeneratorTab extends LitElement {
     localStorage.setItem('vid_duration', String(this.videoDuration));
     localStorage.setItem('vid_steps', String(this.videoSteps));
     localStorage.setItem('vid_audio', this.videoAudio ? '1' : '0');
+    localStorage.setItem('vid_negative_prompt', this.videoNegativePrompt || '');
+    localStorage.setItem('vid_quality', this.videoQualityMode ? '1' : '0');
+    localStorage.setItem('vid_cfg', String(this.videoCfg));
+  }
+
+  _toggleQualityMode(on) {
+    this.videoQualityMode = !!on;
+    // Quality mode pairs the base INT8 checkpoint with a full-step schedule;
+    // routine mode keeps the fast folded-turbo draft steps.
+    this.videoSteps = on ? VIDEO_QUALITY_STEPS : 8;
+    this._saveVideoPrefs();
+    this.requestUpdate();
   }
 
   _startComfyPolling() {

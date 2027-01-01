@@ -401,6 +401,9 @@ async def route_generate_video(
     duration_seconds: float = Form(5.0),
     steps: int = Form(8),
     audio: bool = Form(True),
+    negative_prompt: str = Form(""),
+    quality_mode: bool = Form(False),
+    cfg: float | None = Form(None),
     first_frame: UploadFile | None = File(None),
 ):
     """Queue a tela video generation job (optional first-frame image upload)."""
@@ -436,6 +439,9 @@ async def route_generate_video(
             audio=audio,
             first_frame_path=first_frame_path,
             first_frame_filename=first_frame_filename,
+            negative_prompt=negative_prompt,
+            quality_mode=quality_mode,
+            cfg=cfg,
         )
     except Exception:
         if first_frame_path:

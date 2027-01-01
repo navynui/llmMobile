@@ -12,6 +12,9 @@ export const VIDEO_RESOLUTIONS = [
 export const VIDEO_FPS = 24;
 export const VIDEO_MIN_DURATION = 1;
 export const VIDEO_MAX_DURATION = 10;
+export const DEFAULT_VIDEO_NEGATIVE_PROMPT = 'flickering lights, morphing face, extra fingers, distorted iced coffee glass, frozen steam, static rain, floating umbrella, jerky camera, sudden cuts, text distortion, plastic skin, unnatural hair physics, oversaturated, watermark';
+export const VIDEO_DEFAULT_CFG = 3.5;
+export const VIDEO_QUALITY_STEPS = 20;
 
 export function computeVideoFrames(duration) {
   const d = Math.max(VIDEO_MIN_DURATION, Math.min(VIDEO_MAX_DURATION, Number(duration) || 5));
@@ -250,6 +253,11 @@ export async function submitVideoTask(ctx) {
 
   const fd = new FormData();
   fd.append('prompt', ctx.videoPrompt.trim());
+  fd.append('negative_prompt', (ctx.videoNegativePrompt || '').trim());
+  fd.append('quality_mode', ctx.videoQualityMode ? 'true' : 'false');
+  if (ctx.videoQualityMode) {
+    fd.append('cfg', String(Number(ctx.videoCfg) || VIDEO_DEFAULT_CFG));
+  }
   fd.append('resolution', ctx.videoResolution);
   fd.append('duration_seconds', String(duration));
   fd.append('steps', String(steps));

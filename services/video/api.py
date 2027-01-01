@@ -18,7 +18,8 @@ from .service import (
 )
 
 
-def _validate_inputs(prompt, resolution, duration_seconds, steps):
+def _validate_inputs(prompt, resolution, duration_seconds, steps, negative_prompt="",
+                     quality_mode=False, cfg=None):
     prompt = (prompt or "").strip()
     if not prompt:
         raise HTTPException(status_code=400, detail="Video prompt must not be empty.")
@@ -29,7 +30,20 @@ def _validate_inputs(prompt, resolution, duration_seconds, steps):
     duration = video_service.normalize_duration(duration_seconds)
     frames = video_service.compute_frames(duration)
     steps = video_service.normalize_steps(steps)
-    return prompt, resolution, duration, frames, steps
+    negative_prompt = (negative_prompt or "").strip()
+    quality_mode = video_service.parse_bool(quality_mode, False)
+    cfg_value = None
+    if quality_mode:
+        cfg_value = video_service.normalize_cfg(
+            cfg if cfg is not None else video_service.VIDEO_DEFAULT_CFG
+        )
+        # tela's own rule: --cfg > 1.0 requires a non-empty negative prompt.
+        if cfg_value > 1.0 and not negative_prompt:
+            raise HTTPException(
+                status_code=400,
+                detail="CFG above 1.0 requires a non-empty negative prompt.",
+            )
+    return prompt, resolution, duration, frames, steps, negative_prompt, quality_mode, cfg_value
 
 
 async def _preflight_video_or_503(active: bool) -> dict | None:
@@ -58,6 +72,9 @@ async def submit_video_to_queue(
     audio: bool = True,
     first_frame_path: str | None = None,
     first_frame_filename: str | None = None,
+    negative_prompt: str = "",
+    quality_mode: bool = False,
+    cfg: float | None = None,
 ) -> dict:
     """Queue a tela video job on the shared generation queue."""
     from services.comfy.queue_state import (
@@ -72,8 +89,8 @@ async def submit_video_to_queue(
     from services.comfy.lifecycle import touch_activity
     from services.push_svc import send_push
 
-    prompt, resolution, duration, frames, steps = _validate_inputs(
-        prompt, resolution, duration_seconds, steps
+    prompt, resolution, duration, frames, steps, negative_prompt, quality_mode, cfg_value = _validate_inputs(
+        prompt, resolution, duration_seconds, steps, negative_prompt, quality_mode, cfg
     )
     audio_on = video_service.normalize_audio(audio)
 
@@ -84,6 +101,9 @@ async def submit_video_to_queue(
     item = {
         "id": queue_id,
         "prompt": prompt,
+        "negative_prompt": negative_prompt,
+        "quality_mode": quality_mode,
+        "cfg": cfg_value,
         "resolution": resolution,
         "duration_seconds": duration,
         "frames": frames,
@@ -152,6 +172,9 @@ async def rerun_video_item(queue_id: str) -> dict:
         audio=item.get("audio", True),
         first_frame_path=first_frame_path,
         first_frame_filename=item.get("first_frame_filename"),
+        negative_prompt=item.get("negative_prompt", ""),
+        quality_mode=item.get("quality_mode", False),
+        cfg=item.get("cfg"),
     )
 
 
