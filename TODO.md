@@ -165,7 +165,7 @@ Inspection of the current custom JSON OpenUI stack (`services/rag/openui.py`, `s
 - [x] Expanded `tests/test_rag.py` (chart intent false positives, loose `Chart` + `` ```json `` fence, formatted numbers, invalid chart rejection).
 - [x] Add frontend unit tests (jsdom script for `formatMessage()` double-escape, multi-fence, paired `m.prompt`, streaming skip, formatted numbers).
 - [x] Manual browser check in Chrome & Firefox on Linux — `demo` verified visually OK on both (2026-12-25, manual run).
-- [ ] Rebuild Docker container (`/home/nui/llmaCPP`) if not already done after the v39/v40 frontend changes.
+- [x] Rebuild Docker container (`/home/nui/llmaCPP`) after the v39/v40 frontend changes (done with the 2027-01-01 video-generator deploy: `index-DC_9tWJs.js`, cache v44).
 
 ---
 
