@@ -189,7 +189,7 @@ A modular Single Page Application (SPA) utilizing **Lit (Reactive Web Components
   - Composes `<benchmark-bubble-chart>` (used whole, ~416 lines — Chart.js bubble + ±stddev error-bar plugin)
 
 * **`src/components/chat-tab.js`** + **`chat-tab/`**:
-  - `_styles.js`, `_logic.js` (barrel re-export), `_tools.js` (TOOL_DEFINITIONS, TOOL_ICONS constants), `_formatting.js` (markdown/math rendering, thinking parsing, prompt extraction), `_api.js` (server-aware API routing, sendMessage streaming, model status polling, vision check, image handling, message state), `_templates.js` (messages, input, composer, thinking box, tool call indicators, per-prompt 🎨 buttons, server selector pills with loaded model name, 🛠️ Tools toggle)
+  - `_styles.js`, `_logic.js` (barrel re-export), `_tools.js` (TOOL_DEFINITIONS, TOOL_ICONS constants), `_formatting.js` (markdown/math rendering, thinking parsing, prompt extraction), `_api.js` (send path: input handlers, `sendMessage`, `clearConversation`; barrel re-exports the split modules), `_messages.js` (message build/compaction, image attach, assistant message/meta updates), `_models.js` (server-aware model status/select/reload/vision), `_streaming.js` (active-run persistence, cancel/resume, stream attach + stall watchdog), `_templates.js` (messages, input, composer, thinking box, tool call indicators, per-prompt 🎨 buttons, server selector pills with loaded model name, 🛠️ Tools toggle)
 
 * **`src/components/gallery-tab.js`** + **`gallery-tab/`**:
   - `_styles.js`, `_logic.js` (folder browsing, metadata fetch, delete/move), `_templates.js` (grid, viewer, inspector)
