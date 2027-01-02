@@ -402,6 +402,25 @@ export async function handleUnloadKokoro(ctx) {
   }
 }
 
+export async function handleFreeTela(ctx) {
+  ctx.actionPending = true;
+  ctx.showStatus('Freeing tela RAM/VRAM...');
+  try {
+    const res = await fetch('/api/tela/free', { method: 'POST' });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      ctx.showStatus('tela memory freed');
+    } else {
+      ctx.showStatus(data.detail || 'Failed to free tela memory', true);
+    }
+  } catch (e) {
+    console.error(e);
+    ctx.showStatus(`Error: ${e.message}`, true);
+  } finally {
+    ctx.actionPending = false;
+  }
+}
+
 export async function handleAppAction(ctx, appName, action) {
   if (!appName) return;
   if (action !== 'start' && action !== 'stop' && action !== 'restart') return;

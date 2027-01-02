@@ -14,6 +14,7 @@ export function renderServerTab(ctx) {
         @app-action="${(e) => ctx.handleAppAction(e.detail.app, e.detail.action)}"
         @free-comfy="${() => ctx.handleFreeComfyUI()}"
         @unload-kokoro="${() => ctx.handleUnloadKokoro()}"
+        @free-tela="${() => ctx.handleFreeTela()}"
       >
       </server-status-card>
 

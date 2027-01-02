@@ -9,6 +9,7 @@ import paho.mqtt.client as mqtt
 from fastapi import HTTPException
 
 from utils.common import LLM_PROJECT_NAME, LLM_COMPOSE_DIR, MQTT_CONFIG
+from services.host_units import get_tela_status
 
 # OWNED GLOBAL — no other file may import this directly from main.py
 _docker_client = None
@@ -158,6 +159,8 @@ def get_status():
         "comfyui": _container_info("comfyui"),
         "localnginx": _container_info("localnginx"),
         "kokoro": _container_info("kokoro-tts"),
+        # Host systemd user unit (tela-serve.service), status via its /health.
+        "tela": get_tela_status(),
     }
 
 

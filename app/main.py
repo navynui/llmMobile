@@ -30,6 +30,8 @@ from services.docker_svc import (
     _start_mqtt_listener, start_mqtt_watchdog, get_logs, get_server_slots_status,
     unload_kokoro_models
 )
+# Host systemd user units (App Manager "tela" tile) — controlled via the user D-Bus bus.
+from services.host_units import HOST_UNITS, start_host_unit, stop_host_unit, restart_host_unit
 from services.model_svc import (
     _get_preset_id_for_model,
     list_models, delete_model, get_models_ini, save_models_ini,
@@ -65,6 +67,7 @@ from services.video.api import (
     get_video_status as svc_get_video_status,
     get_video_capacity as svc_get_video_capacity,
 )
+from services.video.client import free_vram as svc_free_tela, TelaError
 from services.video.service import (
     normalize_resolution as video_normalize_resolution,
     save_first_frame_upload as video_save_first_frame,
@@ -166,10 +169,14 @@ async def route_start_app_container(name: str):
     # Generator chip; a raw docker start would bypass it.
     if name == "comfyui":
         return await svc_start_comfy()
+    if name in HOST_UNITS:
+        return await asyncio.to_thread(start_host_unit, name)
     return await asyncio.to_thread(start_app_container, name)
 
 @app.post("/api/apps/{name}/stop")
-def route_stop_app_container(name: str):
+async def route_stop_app_container(name: str):
+    if name in HOST_UNITS:
+        return await asyncio.to_thread(stop_host_unit, name)
     return stop_app_container(name)
 
 @app.post("/api/apps/{name}/restart")
@@ -177,6 +184,8 @@ async def route_restart_app_container(name: str):
     if name == "comfyui":
         await svc_stop_comfy()
         return await svc_start_comfy()
+    if name in HOST_UNITS:
+        return await asyncio.to_thread(restart_host_unit, name)
     return await asyncio.to_thread(restart_app_container, name)
 
 # ───────────────────────────────────────────────
@@ -326,6 +335,16 @@ async def route_free_comfy():
 @app.post("/api/kokoro/unload")
 async def route_unload_kokoro():
     return unload_kokoro_models()
+
+
+@app.post("/api/tela/free")
+async def route_free_tela():
+    """Manual RAM/VRAM release for tela (mirrors the worker's post-job /free)."""
+    try:
+        result = await svc_free_tela()
+        return {"success": True, "detail": "tela memory freed", "result": result}
+    except TelaError as e:
+        raise HTTPException(status_code=502, detail=str(e))
 
 
 

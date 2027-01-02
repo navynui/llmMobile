@@ -263,6 +263,7 @@ ${buttonStyles}
     const comfyuiStatus = status.comfyui || {};
     const localnginxStatus = status.localnginx || status.okf_graph || status['okf-graph'] || status.okfGraph || {};
     const kokoroStatus = status.kokoro || {};
+    const telaStatus = status.tela || {};
     const servers = Array.isArray(this.servers) ? this.servers : (status.servers || []);
 
     return html`
@@ -388,6 +389,27 @@ ${buttonStyles}
                   `
                   : html`
                     <button class="btn btn-primary" ?disabled="${this.actionPending}" @click="${() => this._dispatchAppAction('kokoro-tts', 'start')}">Start</button>
+                  `
+                }
+              </div>
+            </div>
+
+            <!-- tela (host systemd user unit, not a container) -->
+            <div class="app-manager-row">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                <strong>tela</strong>
+                <span class="status-badge ${statusClass(telaStatus.status)}">● ${telaStatus.status || 'Unknown'}</span>
+              </div>
+              <div class="server-meta">${telaStatus.image || 'host systemd user unit'}</div>
+              <div class="app-manager-actions">
+                ${telaStatus.status === 'running'
+                  ? html`
+                    <button class="btn btn-danger" ?disabled="${this.actionPending}" @click="${() => this._dispatchAppAction('tela', 'stop')}">Stop</button>
+                    <button class="btn btn-secondary" ?disabled="${this.actionPending}" @click="${() => this._dispatchAppAction('tela', 'restart')}">⟳ Restart</button>
+                    <button class="btn btn-secondary" @click="${this._handleFreeTela}" ?disabled="${this.actionPending}" style="font-size:0.8rem;">❄️ Free RAM</button>
+                  `
+                  : html`
+                    <button class="btn btn-primary" ?disabled="${this.actionPending}" @click="${() => this._dispatchAppAction('tela', 'start')}">Start</button>
                   `
                 }
               </div>

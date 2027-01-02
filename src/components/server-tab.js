@@ -110,6 +110,7 @@ export class ServerTab extends LitElement {
   async executeDeleteModel(filename) { return logic.executeDeleteModel(this, filename); }
   async handleFreeComfyUI() { return logic.handleFreeComfyUI(this); }
   async handleUnloadKokoro() { return logic.handleUnloadKokoro(this); }
+  async handleFreeTela() { return logic.handleFreeTela(this); }
   async handleAppAction(appName, action) { return logic.handleAppAction(this, appName, action); }
   async fetchSlotStatus() {
     try {
